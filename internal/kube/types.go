@@ -82,6 +82,8 @@ type Pod struct {
 		Reason                string            `json:"reason"`
 		ContainerStatuses     []ContainerStatus `json:"containerStatuses"`
 		InitContainerStatuses []ContainerStatus `json:"initContainerStatuses"`
+		Message               string            `json:"message"`
+		Conditions            []Condition       `json:"conditions"`
 	} `json:"status"`
 }
 
@@ -193,6 +195,33 @@ type Condition struct {
 	Message string `json:"message"`
 }
 
+// Counts returns how many pods are ready and how many are wanted.
+func (w *Workload) Counts() (ready, desired int) {
+	switch {
+	case w.Status.DesiredNumberScheduled > 0 || w.Status.NumberReady > 0:
+		return w.Status.NumberReady, w.Status.DesiredNumberScheduled
+	case w.Spec.Replicas != nil:
+		return w.Status.ReadyReplicas, *w.Spec.Replicas
+	}
+	return w.Status.ReadyReplicas, 0
+}
+
+// Node is a cluster node.
+type Node struct {
+	Meta   `json:"metadata"`
+	Status struct {
+		Conditions []Condition `json:"conditions"`
+	} `json:"status"`
+}
+
+// Claim is a PersistentVolumeClaim.
+type Claim struct {
+	Meta   `json:"metadata"`
+	Status struct {
+		Phase string `json:"phase"`
+	} `json:"status"`
+}
+
 // Event is a core/v1 event.
 type Event struct {
 	Meta           `json:"metadata"`
@@ -201,10 +230,20 @@ type Event struct {
 	Message        string    `json:"message"`
 	Count          int       `json:"count"`
 	LastTimestamp  time.Time `json:"lastTimestamp"`
+	EventTime      time.Time `json:"eventTime"`
 	InvolvedObject struct {
 		Kind string `json:"kind"`
 		Name string `json:"name"`
 	} `json:"involvedObject"`
+}
+
+// When is the time of the latest occurrence. Newer kinds of event only set
+// eventTime.
+func (e *Event) When() time.Time {
+	if !e.LastTimestamp.IsZero() {
+		return e.LastTimestamp
+	}
+	return e.EventTime
 }
 
 // List is a page of objects.

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/SwaroopShenoy/LogVoyant/internal/kube"
 )
@@ -28,6 +29,9 @@ type Input struct {
 
 	Conditions []kube.Condition // of the workload
 	ScaledDown bool             // the workload asks for no pods
+	Unready    bool             // fewer pods are ready than wanted
+	Node       *kube.Node
+	Claim      *kube.Claim
 }
 
 type rule struct {
@@ -101,6 +105,7 @@ func (c *collector) add(f Finding, evidence string) {
 // Run returns findings, most severe first.
 func Run(in Input) []Finding {
 	c := &collector{byKey: map[string]*Finding{}}
+	objectFindings(c, in)
 	workloadFindings(c, in)
 	for _, p := range in.Pods {
 		podFindings(c, p)
@@ -109,6 +114,11 @@ func Run(in Input) []Finding {
 		eventFinding(c, e)
 	}
 	logFindings(c, in.Lines)
+	// Say something about a workload that is short of pods for no visible reason.
+	if in.Unready && len(c.order) == 0 {
+		c.add(Finding{Severity: "P2", Title: "Not all pods are ready", Detail: "It may still be starting or rolling out.",
+			Fixes: []string{"Check readiness probes and the newest pods"}}, "")
+	}
 
 	out := []Finding{}
 	for _, k := range c.order {
@@ -116,6 +126,30 @@ func Run(in Input) []Finding {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].Severity] < rank[out[j].Severity] })
 	return out
+}
+
+func objectFindings(c *collector, in Input) {
+	if n := in.Node; n != nil {
+		for _, cond := range n.Status.Conditions {
+			evidence := strings.TrimSpace(n.Name + ": " + cond.Message)
+			switch {
+			case cond.Type == "Ready" && cond.Status != "True":
+				c.add(Finding{Severity: "P0", Title: "Node not ready", Detail: "Pods on this node may be down.",
+					Fixes: []string{"Check the kubelet and the node's network"}}, evidence)
+			case cond.Type != "Ready" && cond.Status == "True" && strings.HasSuffix(cond.Type, "Pressure"):
+				c.add(Finding{Severity: "P1", Title: "Node under " + cond.Type, Detail: "The node is running out of a resource and may evict pods.",
+					Fixes: []string{"Free the resource or move workloads away"}}, evidence)
+			}
+		}
+	}
+	if v := in.Claim; v != nil {
+		severity, title := "P2", "Volume claim pending"
+		if v.Status.Phase == "Lost" {
+			severity, title = "P1", "Volume claim lost"
+		}
+		c.add(Finding{Severity: severity, Title: title, Detail: "Pods that need this volume cannot start.",
+			Fixes: []string{"Check the storage class and the provisioner"}}, v.Name)
+	}
 }
 
 func workloadFindings(c *collector, in Input) {
@@ -127,6 +161,9 @@ func workloadFindings(c *collector, in Input) {
 	for _, cond := range in.Conditions {
 		evidence := strings.TrimSpace(cond.Reason + ": " + cond.Message)
 		switch {
+		case cond.Type == "Failed" && cond.Status == "True":
+			c.add(Finding{Severity: "P1", Title: "Job failed", Detail: "The Job gave up.",
+				Fixes: []string{"Read the log of its last pod"}}, evidence)
 		case cond.Type == "ReplicaFailure" && cond.Status == "True":
 			c.add(Finding{Severity: "P1", Title: "Pods cannot be created", Detail: "Kubernetes refused to create the pods.",
 				Fixes: []string{"Check quotas, limit ranges, admission policies and the service account"}}, evidence)
@@ -139,12 +176,33 @@ func workloadFindings(c *collector, in Input) {
 	}
 }
 
+const oldFailure = 24 * time.Hour
+
 func podFindings(c *collector, p kube.Pod) {
+	if p.Status.Reason == "Evicted" {
+		c.add(Finding{Severity: "P1", Title: "Pod evicted", Detail: "The node removed the pod, usually to free a resource.",
+			Fixes: []string{"Set resource requests that match real use", "Check node memory and disk"}}, p.Name+": "+p.Status.Message)
+	}
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == "PodScheduled" && cond.Status == "False" && cond.Reason == "Unschedulable" {
+			c.add(Finding{Severity: "P1", Title: "Pod cannot be scheduled", Detail: "No node satisfies the pod's requirements.",
+				Fixes: []string{"Compare resource requests with node capacity", "Check taints, affinity and volume claims"}}, p.Name+": "+cond.Message)
+		}
+	}
 	for _, name := range p.Containers() {
 		s := p.ContainerStatus(name)
 		where := p.Name + "/" + name
-		if t := s.LastState.Terminated; t != nil && t.Reason == "OOMKilled" {
-			c.add(Finding{Severity: "P0", Title: "Container OOMKilled", Detail: "The kernel killed the container for exceeding its memory limit.",
+		t := s.State.Terminated
+		if t == nil || t.Reason != "OOMKilled" {
+			t = s.LastState.Terminated
+		}
+		if t != nil && t.Reason == "OOMKilled" {
+			severity := "P0"
+			// The container has been running since, for a long time.
+			if s.State.Running != nil && !t.FinishedAt.IsZero() && time.Since(t.FinishedAt) > oldFailure {
+				severity = "P3"
+			}
+			c.add(Finding{Severity: severity, Title: "Container OOMKilled", Detail: "The kernel killed the container for exceeding its memory limit.",
 				Fixes: []string{"Raise resources.limits.memory", "Look for a memory leak"}},
 				fmt.Sprintf("%s: %d restarts", where, s.RestartCount))
 		}
@@ -188,6 +246,15 @@ func eventFinding(c *collector, e kube.Event) {
 		c.add(Finding{Severity: "P2", Title: "Health probe failing", Detail: "A liveness, readiness or startup probe is failing.",
 			Fixes: []string{"Check the probe path, port and timing"}}, evidence)
 	case "BackOff": // already covered by container state
+	case "FailedMount", "FailedAttachVolume":
+		c.add(Finding{Severity: "P1", Title: "Volume cannot be mounted", Detail: "A volume, Secret or ConfigMap could not be attached to the pod.",
+			Fixes: []string{"Check that it exists and that the claim is bound"}}, evidence)
+	case "FailedCreatePodSandBox", "NetworkNotReady":
+		c.add(Finding{Severity: "P1", Title: "Pod network setup failed", Detail: "The node could not set up the pod's network or sandbox.",
+			Fixes: []string{"Check the network plugin on that node"}}, evidence)
+	case "Evicted":
+		c.add(Finding{Severity: "P1", Title: "Pod evicted", Detail: "The node removed the pod, usually to free a resource.",
+			Fixes: []string{"Set resource requests that match real use", "Check node memory and disk"}}, evidence)
 	case "FailedCreate":
 		c.add(Finding{Severity: "P1", Title: "Pods cannot be created", Detail: "Kubernetes refused to create the pods.",
 			Fixes: []string{"Check quotas, limit ranges, admission policies and the service account"}}, evidence)

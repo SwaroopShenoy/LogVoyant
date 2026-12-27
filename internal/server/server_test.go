@@ -112,6 +112,15 @@ func TestWatchLogsAndDiagnose(t *testing.T) {
 	}
 }
 
+func TestHealth(t *testing.T) {
+	resp := send(t, "GET", start(t)+"/api/health?namespace=shop", "")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"pods":1`) {
+		t.Errorf("%d %s", resp.StatusCode, body)
+	}
+}
+
 func TestFiles(t *testing.T) {
 	base := start(t)
 	dir := t.TempDir()

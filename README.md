@@ -1,10 +1,10 @@
 # LogVoyant
 
-A small, local tool for troubleshooting Kubernetes logs in the browser. One binary, no dependencies, read-only.
+**Find out why something is broken in Kubernetes.** A small local tool that reads pod state, events and logs and tells you what is wrong, with the evidence. One binary, no dependencies, read-only, works offline.
 
-![LogVoyant diagnosing a crash-looping deployment](docs/screenshot.png)
+![LogVoyant listing what is broken in a namespace](docs/screenshot.png)
 
-LogVoyant is for the moment when something is broken and you want to see why. It is not a log store: it does not replace Loki or ELK.
+LogVoyant is for the moment when something is broken and you want to see why, including failures that happen before there is a single log line: pods that cannot be scheduled, images that will not pull, missing config, volumes that will not mount, exceeded quotas. It is not a log store or a monitoring system: it does not replace Loki, ELK or your alerts.
 
 ## Install
 
@@ -34,11 +34,12 @@ The link carries an access token, so use it rather than the bare address. All fl
 
 It uses `$KUBECONFIG` or `~/.kube/config`. In the UI you can browse to another kubeconfig file and switch between its contexts. Star workloads and namespaces to keep them at the top; favourites are stored in your browser.
 
+- Opening a namespace lists what is broken: workloads, pods, volume claims, nodes and warning events.
 - Browse by namespace: Deployments, StatefulSets, DaemonSets, Jobs and Pods, updated live.
 - Select a workload to follow the logs of all its pods together, including pods that appear later.
 - Read the log of the run before a restart with **previous**.
 - Filter by level, search, pause and download.
-- **Diagnose** checks pod status, Kubernetes events and recent log lines against built-in rules. It works offline.
+- **Diagnose** checks one workload or pod: its state, events, recent logs and the logs from before a restart, against built-in rules.
 - **Ask AI** adds a model's explanation, if you configure one.
 
 ## AI (optional)
@@ -64,7 +65,7 @@ AI is off until you choose a provider with `--ai` or in **AI settings**; a key i
 
 ## Cluster access
 
-You need `get`, `list` and `watch` on pods, `pods/log`, events and the workload types, plus `namespaces` to fill the namespace list. With access to only some namespaces, choose “Other…” in the namespace list and type the name.
+You need `get`, `list` and `watch` on pods, `pods/log`, events and the workload types, plus `namespaces` to fill the namespace list. `list` on `nodes` and `persistentvolumeclaims` lets the problem list cover them; without it they are reported as not checked. With access to only some namespaces, choose “Other…” in the namespace list and type the name.
 
 Token, client certificate, basic and exec-plugin authentication work, so EKS, GKE, AKS and Rancher do too; exec plugins such as `aws` must be installed. The legacy `auth-provider` setting is not supported.
 

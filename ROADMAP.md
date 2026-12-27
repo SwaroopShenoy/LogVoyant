@@ -6,6 +6,7 @@ LogVoyant stays a small, local, read-only troubleshooting tool. It is not a log 
 
 - [x] Browse workloads and pods; live, merged and previous logs
 - [x] Rule-based diagnosis
+- [x] Problem list from cluster state and events, before any logs
 - [x] Kubeconfig file picker, context and namespace selection, favourites
 - [x] Access token for the local API
 - [x] Command line reference
@@ -14,7 +15,7 @@ LogVoyant stays a small, local, read-only troubleshooting tool. It is not a log 
 - [ ] One real AI call with at least one provider
 - [ ] Run the released binary on Linux and macOS
 - [ ] Security and code audit
-- [ ] `SECURITY.md` with how to report a problem
+- [x] `SECURITY.md` with how to report a problem
 - [ ] Publish the release and test both installers against it
 
 ## Debugging views (v0.1.x)

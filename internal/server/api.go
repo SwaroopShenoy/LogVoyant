@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -227,13 +228,14 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, fmt.Errorf("%s %s/%s was not found", req.Kind, req.Namespace, req.Name))
 		return
 	}
-	in, warnings := gather(ctx, cluster, req.target, pods)
+	in, read, warnings := gather(ctx, cluster, req.target, pods)
 	if workload != nil {
 		in.Conditions = workload.Status.Conditions
 		in.ScaledDown = workload.Spec.Replicas != nil && *workload.Spec.Replicas == 0
 	}
 	findings := diagnose.Run(in)
-	out := map[string]any{"findings": findings, "pods": len(in.Pods), "lines": len(in.Lines), "warnings": warnings}
+	out := map[string]any{"findings": findings, "pods": len(in.Pods), "lines": len(in.Lines), "warnings": warnings,
+		"containers_read": read.done, "containers": read.total}
 
 	if req.AI {
 		s.mu.Lock()
@@ -245,7 +247,8 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 				prompt: diagnose.Prompt(fmt.Sprintf("%s %s/%s", req.Kind, req.Namespace, req.Name), in)}
 			out["preview"] = map[string]string{"id": p.id, "provider": s.ai.Provider, "model": s.ai.Model,
 				"url": s.ai.BaseURL, "text": p.prompt}
-			p.reply = map[string]any{"findings": findings, "pods": len(in.Pods), "lines": len(in.Lines), "warnings": warnings}
+			p.reply = maps.Clone(out)
+			delete(p.reply, "preview")
 			s.pending = p
 		}
 		s.mu.Unlock()
@@ -286,9 +289,12 @@ func replicaSetOf(e kube.Event, deployment string) bool {
 	return ok && e.InvolvedObject.Kind == "ReplicaSet" && !strings.Contains(hash, "-")
 }
 
+// coverage is how many of the containers that have logs were read.
+type coverage struct{ done, total int }
+
 // gather reads recent logs, including the previous run of restarted
 // containers, and the events of the target and its pods.
-func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (diagnose.Input, []string) {
+func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (diagnose.Input, coverage, []string) {
 	in := diagnose.Input{Pods: pods}
 	warnings := []string{}
 	var mu sync.Mutex
@@ -311,14 +317,17 @@ func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (di
 			warnings = append(warnings, fmt.Sprintf("%s/%s: %v", pod, container, err))
 		}
 	}
-	count := 0
+	var covered coverage
 	for _, p := range ordered {
 		for _, name := range p.Containers() {
 			st := p.ContainerStatus(name)
-			if count >= sampleContainers || (st.State.Running == nil && st.State.Terminated == nil && st.RestartCount == 0) {
+			if st.State.Running == nil && st.State.Terminated == nil && st.RestartCount == 0 {
 				continue
 			}
-			count++
+			if covered.total++; covered.done >= sampleContainers {
+				continue
+			}
+			covered.done++
 			wg.Add(1)
 			go read(p.Name, name, false)
 			if st.RestartCount > 0 {
@@ -328,6 +337,9 @@ func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (di
 		}
 	}
 	wg.Wait()
+	if covered.done < covered.total {
+		warnings = append(warnings, fmt.Sprintf("Only %d of %d containers had their logs read, unhealthy ones first. Diagnose a single pod to see another.", covered.done, covered.total))
+	}
 	sort.SliceStable(in.Lines, func(i, j int) bool { return in.Lines[i].Time.Before(in.Lines[j].Time) })
 
 	var events kube.List[kube.Event]
@@ -344,6 +356,6 @@ func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (di
 			in.Events = append(in.Events, e)
 		}
 	}
-	sort.SliceStable(in.Events, func(i, j int) bool { return in.Events[i].LastTimestamp.Before(in.Events[j].LastTimestamp) })
-	return in, warnings
+	sort.SliceStable(in.Events, func(i, j int) bool { return in.Events[i].When().Before(in.Events[j].When()) })
+	return in, covered, warnings
 }

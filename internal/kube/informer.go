@@ -53,7 +53,7 @@ func (i *Informer[T]) Snapshot() State[T] {
 }
 
 func (i *Informer[T]) run(ctx context.Context, c *Client, path string, changed func()) {
-	backoff := time.Second
+	backoff, gone := time.Second, 0
 	for ctx.Err() == nil {
 		version, err := i.list(ctx, c, path)
 		if err == nil {
@@ -61,13 +61,24 @@ func (i *Informer[T]) run(ctx context.Context, c *Client, path string, changed f
 			changed()
 			for err == nil && ctx.Err() == nil {
 				version, err = i.watch(ctx, c, path, version, changed)
+				if err == nil {
+					gone = 0
+				}
 			}
 		}
 		if ctx.Err() != nil {
 			return
 		}
 		if Code(err) == 410 {
-			continue // our version is too old: list again
+			// Our version is too old: list again, at once the first time only.
+			if gone++; gone > 1 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second << min(gone-2, 6)):
+				}
+			}
+			continue
 		}
 		i.mu.Lock()
 		i.err = err

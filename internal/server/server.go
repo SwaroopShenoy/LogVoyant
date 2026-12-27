@@ -247,6 +247,7 @@ func (s *Server) Handler(base context.Context) http.Handler {
 	mux.HandleFunc("GET /api/watch", s.authed(s.handleWatch))
 	mux.HandleFunc("GET /api/logs", s.authed(s.handleLogs))
 	mux.HandleFunc("POST /api/diagnose", s.authed(s.handleDiagnose))
+	mux.HandleFunc("GET /api/health", s.authed(s.handleHealth))
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.Handle("GET /", http.FileServerFS(s.ui))
 	return guard(mux)

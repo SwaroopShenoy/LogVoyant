@@ -14,6 +14,7 @@
         <label>Namespace <select id="namespace"></select></label>
         <button id="star-namespace" class="star" title="Keep this namespace at the top of the list">☆</button>
         <button id="kubeconfig-btn" title="Choose another kubeconfig file">Kubeconfig</button>
+        <button id="problems-btn" title="What is broken in this namespace">Problems</button>
         <span class="spacer"></span>
         <button id="ai-btn">AI settings</button>
     </header>
@@ -47,6 +48,7 @@
                 <button id="diagnose" class="primary" disabled>Diagnose</button>
                 <button id="ask-ai" disabled>Ask AI</button>
             </div>
+            <div id="health" class="scroll hidden"></div>
             <div id="logs" class="scroll"></div>
         </section>
         <aside id="panel" class="hidden">

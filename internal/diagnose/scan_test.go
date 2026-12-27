@@ -1,0 +1,71 @@
+package diagnose
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/SwaroopShenoy/LogVoyant/internal/kube"
+)
+
+func decode[T any](t *testing.T, s string) (v T) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestScanFindsProblemsWithoutLogs(t *testing.T) {
+	web := Workload{Kind: "Deployment", Workload: decode[kube.Workload](t, `{"metadata":{"name":"web","namespace":"shop"},
+		"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}}}}`)}
+	event := func(kind, name, reason string) kube.Event {
+		return decode[kube.Event](t, fmt.Sprintf(`{"metadata":{"namespace":"shop"},"type":"Warning","reason":%q,
+			"message":"m","involvedObject":{"kind":%q,"name":%q}}`, reason, kind, name))
+	}
+	got := Scan(ScanInput{
+		Workloads: []Workload{web},
+		Pods: []kube.Pod{
+			decode[kube.Pod](t, `{"metadata":{"uid":"1","name":"web-abc-1","namespace":"shop","labels":{"app":"web"}},
+				"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"0/3 nodes"}]}}`),
+			decode[kube.Pod](t, `{"metadata":{"uid":"2","name":"lone","namespace":"shop"},"status":{"phase":"Failed","reason":"Evicted","message":"low on memory"}}`),
+		},
+		Events: []kube.Event{event("ReplicaSet", "web-abc", "FailedCreate"), event("Pod", "web-abc-1", "FailedMount"),
+			event("Service", "web", "Whatever"), event("Pod", "deleted-pod", "Unhealthy")},
+		Nodes:  []kube.Node{decode[kube.Node](t, `{"metadata":{"name":"n1"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}`)},
+		Claims: []kube.Claim{decode[kube.Claim](t, `{"metadata":{"name":"data","namespace":"shop"},"status":{"phase":"Pending"}}`)},
+	})
+	titles := map[string]bool{}
+	for _, p := range got {
+		for _, f := range p.Findings {
+			titles[p.Kind+"/"+p.Name+": "+f.Title] = true
+		}
+	}
+	for _, want := range []string{
+		"Deployment/web: Pods cannot be created", "Deployment/web: Volume cannot be mounted",
+		"Deployment/web: Pod cannot be scheduled", "Pod/lone: Pod evicted", "Node/n1: Node not ready",
+		"PersistentVolumeClaim/data: Volume claim pending", "Service/web: Warning event: Whatever",
+	} {
+		if !titles[want] {
+			t.Errorf("missing %q in %v", want, titles)
+		}
+	}
+	if len(got) != 5 || got[0].Kind != "Node" {
+		t.Errorf("want 5 problems, worst first: %+v", got)
+	}
+}
+
+func TestOldOOMKillIsNotAnOutage(t *testing.T) {
+	pod := func(finished time.Time, state string) kube.Pod {
+		return decode[kube.Pod](t, fmt.Sprintf(`{"metadata":{"name":"p"},"spec":{"containers":[{"name":"a"}]},
+			"status":{"containerStatuses":[{"name":"a","restartCount":1,%q:{"terminated":{"reason":"OOMKilled","exitCode":137,"finishedAt":%q}},
+			"state":{"running":{}}}]}}`, state, finished.Format(time.RFC3339)))
+	}
+	if got := Run(Input{Pods: []kube.Pod{pod(time.Now(), "lastState")}}); got[0].Severity != "P0" {
+		t.Errorf("recent: %+v", got)
+	}
+	if got := Run(Input{Pods: []kube.Pod{pod(time.Now().Add(-72*time.Hour), "lastState")}}); got[0].Severity != "P3" {
+		t.Errorf("old: %+v", got)
+	}
+}

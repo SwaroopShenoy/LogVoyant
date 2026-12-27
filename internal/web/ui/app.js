@@ -240,6 +240,45 @@ function select(target) {
     history.replaceState(null, '', selected ? '#' + new URLSearchParams(selected) : location.pathname);
     renderTree();
     openLogs();
+    showHealth();
+}
+
+// ---- problems ----
+
+let healthRequest = 0;
+
+// With nothing selected, show what is broken.
+async function showHealth() {
+    const box = $('health');
+    box.classList.toggle('hidden', !!selected);
+    $('logs').classList.toggle('hidden', !selected);
+    const request = ++healthRequest;
+    if (selected || !status.connected) return box.replaceChildren();
+    box.replaceChildren(el('div', { className: 'card muted' }, 'Looking for problems…'));
+    let result;
+    try {
+        result = await api('health?' + new URLSearchParams({ namespace: status.namespace, connection: status.connection }));
+    } catch (err) {
+        if (request === healthRequest) box.replaceChildren(el('div', { className: 'card bad' }, err.message));
+        return;
+    }
+    if (request !== healthRequest) return;
+    const where = status.namespace ? `namespace ${status.namespace}` : 'all namespaces';
+    const head = el('div', { className: 'card' },
+        el('h3', {}, result.total ? `${result.total} problem(s) in ${where}` : `No problems found in ${where}`),
+        el('div', { className: 'muted' }, `Checked ${result.workloads} workload(s), ${result.pods} pod(s) and warning events. Logs are read when you open one.`),
+        ...result.warnings.map(w => el('code', {}, 'Not checked: ' + w)),
+        el('button', { onclick: showHealth }, 'Refresh'));
+    box.replaceChildren(head, ...result.problems.map(problemCard));
+}
+
+function problemCard(p) {
+    const node = card(`${p.kind} ${p.namespace ? p.namespace + '/' : ''}${p.name}`, p.severity,
+        p.findings.map(f => el('div', {}, el('b', {}, f.title), ...(f.evidence || []).slice(0, 2).map(e => el('code', {}, e)))));
+    if (p.diagnosable) {
+        node.append(el('button', { className: 'primary', onclick: () => { select(p); diagnose(false); } }, 'Diagnose with logs'));
+    }
+    return node;
 }
 
 // ---- logs ----
@@ -357,7 +396,7 @@ function render(target, result, request) {
     nodes.push(...result.findings.map(f => card(f.title, f.severity,
         [el('div', {}, f.detail), list(f.fixes), ...(f.evidence || []).map(e => el('code', {}, e))])));
     if (!result.findings.length) nodes.push(el('div', { className: 'card ok' }, 'The rules found no problems.'));
-    nodes.push(el('div', { className: 'card muted' }, `Checked ${result.pods} pod(s) and ${result.lines} log lines.`,
+    nodes.push(el('div', { className: 'card muted' }, `Checked ${result.pods} pod(s): ${result.lines} log lines from ${result.containers_read} of ${result.containers} container(s).`,
         ...result.warnings.map(w => el('code', {}, w))));
     panel.replaceChildren(...nodes);
 }
@@ -402,6 +441,7 @@ $('download').addEventListener('click', () => {
 });
 $('diagnose').addEventListener('click', () => diagnose(false));
 $('ask-ai').addEventListener('click', () => status.ai.provider ? diagnose(true) : $('ai-btn').click());
+$('problems-btn').addEventListener('click', () => select(null));
 $('close-panel').addEventListener('click', () => $('panel').classList.add('hidden'));
 
 $('kubeconfig-btn').addEventListener('click', () => {
@@ -472,4 +512,5 @@ signIn().then(() => api('status')).then(s => {
     watch();
     const saved = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
     if (s.connected && saved.name) select(saved);
+    else showHealth();
 }).catch(report);

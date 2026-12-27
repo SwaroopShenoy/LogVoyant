@@ -51,6 +51,30 @@ func TestForbiddenLogsAreReportedOnce(t *testing.T) {
 	}
 }
 
+func TestRepeatedGoneBacksOff(t *testing.T) {
+	var lists atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("watch") == "true" {
+			w.WriteHeader(410)
+			return
+		}
+		lists.Add(1)
+		w.Write([]byte(`{"metadata":{"resourceVersion":"1"},"items":[]}`))
+	}))
+	defer srv.Close()
+	client, err := NewClient(kubeconfig(t, srv.URL, "{token: tok}"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	NewInformer[Pod](ctx, client, "/api/v1/pods", func() {})
+	<-ctx.Done()
+	if n := lists.Load(); n < 2 || n > 3 {
+		t.Errorf("%d lists in 1.5s", n)
+	}
+}
+
 func TestUnusedViewsAreClosed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
