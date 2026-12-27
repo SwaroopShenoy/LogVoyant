@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -118,6 +120,57 @@ func TestHealth(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 || !strings.Contains(string(body), `"pods":1`) {
 		t.Errorf("%d %s", resp.StatusCode, body)
+	}
+}
+
+// Whatever the problem list names, diagnosing it must find too.
+func TestProblemsAndDiagnoseAgree(t *testing.T) {
+	cluster := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list := func(item string) { fmt.Fprintf(w, `{"metadata":{"resourceVersion":"1"},"items":[%s]}`, item) }
+		switch {
+		case r.URL.Query().Get("watch") == "true":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case strings.HasSuffix(r.URL.Path, "/deployments"):
+			list(`{"metadata":{"uid":"d","name":"web","namespace":"shop"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}}}},
+				{"metadata":{"uid":"e","name":"api","namespace":"shop"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"api"}}}}`)
+		case strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Get("fieldSelector") == "type=Warning":
+			list(`{"metadata":{"namespace":"shop"},"type":"Warning","reason":"FailedCreate","message":"exceeded quota",
+				"involvedObject":{"kind":"ReplicaSet","name":"web-abc"}}`)
+		default:
+			list("")
+		}
+	}))
+	t.Cleanup(func() { cluster.CloseClientConnections(); cluster.Close() })
+	path := filepath.Join(t.TempDir(), "config")
+	os.WriteFile(path, []byte(fmt.Sprintf("clusters: [{name: c, cluster: {server: %q}}]\ncontexts: [{name: test, context: {cluster: c}}]\n", cluster.URL)), 0o600)
+	app := New(fstest.MapFS{}, "", Prefs{Kubeconfig: path}, ai.Settings{}, testToken)
+	srv := httptest.NewServer(app.Handler(context.Background()))
+	t.Cleanup(func() { app.Close(); srv.CloseClientConnections(); srv.Close() })
+
+	type finding struct{ Title string }
+	var health struct {
+		Problems []struct {
+			Kind, Namespace, Name string
+			Findings              []finding
+		}
+	}
+	resp := send(t, "GET", srv.URL+"/api/health?namespace=shop", "")
+	json.NewDecoder(resp.Body).Decode(&health)
+	resp.Body.Close()
+	if len(health.Problems) != 2 {
+		t.Fatalf("%+v", health)
+	}
+	for _, p := range health.Problems {
+		var got struct{ Findings []finding }
+		resp := send(t, "POST", srv.URL+"/api/diagnose", fmt.Sprintf(`{"namespace":%q,"kind":%q,"name":%q}`, p.Namespace, p.Kind, p.Name))
+		json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		for _, want := range p.Findings {
+			if !slices.Contains(got.Findings, want) {
+				t.Errorf("%s: %q is listed but not diagnosed: %+v", p.Name, want.Title, got.Findings)
+			}
+		}
 	}
 }
 

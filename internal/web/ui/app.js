@@ -265,7 +265,10 @@ async function showHealth() {
     if (request !== healthRequest) return;
     const where = status.namespace ? `namespace ${status.namespace}` : 'all namespaces';
     const head = el('div', { className: 'card' },
-        el('h3', {}, result.total ? `${result.total} problem(s) in ${where}` : `No problems found in ${where}`),
+        el('h3', {}, result.total ? `${result.total} problem(s) in ${where}`
+            : result.incomplete ? `Could not check ${where}`
+                : result.warnings.length ? `No problems found in ${where}, but not everything was checked`
+                    : `No problems found in ${where}`),
         el('div', { className: 'muted' }, `Checked ${result.workloads} workload(s), ${result.pods} pod(s) and warning events. Logs are read when you open one.`),
         ...result.warnings.map(w => el('code', {}, 'Not checked: ' + w)),
         el('button', { onclick: showHealth }, 'Refresh'));
@@ -380,7 +383,8 @@ function previewCard(target, preview, request) {
     };
     return card('Review before sending', null, [
         el('div', {}, `Model ${preview.model} at ${preview.url}. Nothing has been sent yet. Common secrets are masked, but check.`),
-        el('pre', {}, preview.text), send]);
+        el('pre', {}, ...preview.text.split(/(\[REDACTED[^\]]*\])/)
+            .map(part => part.startsWith('[REDACTED') ? el('mark', {}, part) : part)), send]);
 }
 
 function render(target, result, request) {

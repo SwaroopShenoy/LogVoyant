@@ -75,8 +75,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Missing permission for one kind must not hide the rest.
 	warnings := []string{}
+	// incomplete means that the main sources of problems could not be read.
+	incomplete := false
 	note := func(what string, err error) {
 		if err != nil {
+			incomplete = incomplete || (what != "nodes" && what != "volume claims")
 			warnings = append(warnings, what+": "+err.Error())
 		}
 	}
@@ -104,6 +107,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	total := len(problems)
 	respond(w, http.StatusOK, map[string]any{
 		"problems": problems[:min(total, maxProblems)], "total": total,
-		"pods": len(in.Pods), "workloads": len(in.Workloads), "warnings": warnings,
+		"pods": len(in.Pods), "workloads": len(in.Workloads), "warnings": warnings, "incomplete": incomplete,
 	})
 }

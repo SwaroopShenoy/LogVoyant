@@ -69,3 +69,29 @@ func TestOldOOMKillIsNotAnOutage(t *testing.T) {
 		t.Errorf("old: %+v", got)
 	}
 }
+
+func TestRecoveredThingsAreNotProblems(t *testing.T) {
+	event := func(kind, name, reason string) kube.Event {
+		return decode[kube.Event](t, fmt.Sprintf(`{"metadata":{"namespace":"shop"},"type":"Warning","reason":%q,
+			"involvedObject":{"kind":%q,"name":%q},"lastTimestamp":%q}`, reason, kind, name,
+			time.Now().Add(-50*time.Minute).Format(time.RFC3339)))
+	}
+	healthy := decode[kube.Pod](t, `{"metadata":{"uid":"1","name":"web-abc-1","namespace":"shop","labels":{"app":"web"}},
+		"spec":{"nodeName":"n1"},"status":{"phase":"Running","containerStatuses":[{"name":"a","ready":true,"state":{"running":{}}}]}}`)
+	failed := decode[kube.Pod](t, `{"metadata":{"uid":"2","name":"migrate-1","namespace":"shop","labels":{"job":"m"}},
+		"status":{"phase":"Failed","containerStatuses":[{"name":"a","state":{"terminated":{"exitCode":1}}}]}}`)
+	got := Scan(ScanInput{
+		Workloads: []Workload{
+			{Kind: "Deployment", Workload: decode[kube.Workload](t, `{"metadata":{"name":"web","namespace":"shop"},
+				"spec":{"replicas":1,"selector":{"matchLabels":{"app":"web"}}},"status":{"readyReplicas":1}}`)},
+			{Kind: "Job", Workload: decode[kube.Workload](t, `{"metadata":{"name":"migrate","namespace":"shop"},
+				"spec":{"selector":{"matchLabels":{"job":"m"}}},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`)},
+		},
+		Pods: []kube.Pod{healthy, failed},
+		Events: []kube.Event{event("Pod", "web-abc-1", "FailedScheduling"), event("Pod", "web-abc-1", "FailedMount"),
+			event("Pod", "web-abc-1", "Unhealthy"), event("ReplicaSet", "web-abc", "FailedCreate")},
+	})
+	if len(got) != 0 {
+		t.Errorf("%+v", got)
+	}
+}

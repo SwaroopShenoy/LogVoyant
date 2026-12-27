@@ -81,8 +81,8 @@ func Scan(in ScanInput) []Problem {
 	owned := map[string]bool{}
 	for _, w := range in.Workloads {
 		o := object{w.Kind, w.Namespace, w.Name}
-		data := Input{Events: events[o], Conditions: w.Status.Conditions,
-			ScaledDown: w.Spec.Replicas != nil && *w.Spec.Replicas == 0}
+		data := Input{Events: events[o]}
+		data.About(w)
 		for _, p := range in.Pods {
 			if p.Namespace != w.Namespace || !w.Spec.Selector.Matches(p.Labels) {
 				continue
@@ -95,8 +95,6 @@ func Scan(in ScanInput) []Problem {
 		}
 		// Scaled to zero on purpose is not a problem.
 		data.ScaledDown = data.ScaledDown && len(data.Events) > 0
-		ready, desired := w.Counts()
-		data.Unready = w.Kind != "Job" && ready < desired
 		add(o, data, true)
 	}
 	for _, p := range in.Pods {

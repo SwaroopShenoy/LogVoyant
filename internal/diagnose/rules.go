@@ -30,6 +30,7 @@ type Input struct {
 	Conditions []kube.Condition // of the workload
 	ScaledDown bool             // the workload asks for no pods
 	Unready    bool             // fewer pods are ready than wanted
+	Ready      bool             // every wanted pod is ready
 	Node       *kube.Node
 	Claim      *kube.Claim
 }
@@ -104,6 +105,7 @@ func (c *collector) add(f Finding, evidence string) {
 
 // Run returns findings, most severe first.
 func Run(in Input) []Finding {
+	in = current(in)
 	c := &collector{byKey: map[string]*Finding{}}
 	objectFindings(c, in)
 	workloadFindings(c, in)
@@ -273,8 +275,10 @@ func logFindings(c *collector, lines []kube.Line) {
 		if l.Level == "ERROR" || l.Level == "FATAL" {
 			errorLines = append(errorLines, l)
 		}
+		// The cause is near the start of a long line, and matching is not free.
+		text := l.Text[:min(len(l.Text), maxRedactBytes)]
 		for _, rule := range logRules {
-			if !rule.re.MatchString(l.Text) {
+			if !rule.re.MatchString(text) {
 				continue
 			}
 			severity := rule.severity

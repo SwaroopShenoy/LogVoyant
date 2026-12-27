@@ -193,6 +193,9 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	s.mu.RLock()
+	connection, settings := s.connection, s.ai
+	s.mu.RUnlock()
 	cluster, err := s.current(req.Connection)
 	if err == nil {
 		err = req.validate()
@@ -230,28 +233,31 @@ func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	}
 	in, read, warnings := gather(ctx, cluster, req.target, pods)
 	if workload != nil {
-		in.Conditions = workload.Status.Conditions
-		in.ScaledDown = workload.Spec.Replicas != nil && *workload.Spec.Replicas == 0
+		in.About(diagnose.Workload{Kind: req.Kind, Workload: *workload})
 	}
 	findings := diagnose.Run(in)
 	out := map[string]any{"findings": findings, "pods": len(in.Pods), "lines": len(in.Lines), "warnings": warnings,
 		"containers_read": read.done, "containers": read.total}
 
-	if req.AI {
+	if req.AI && !settings.Enabled() {
+		out["ai_error"] = "No AI provider is configured. Open AI settings."
+	} else if req.AI {
+		// Nothing is sent yet: the user sees exactly what would be. The prompt
+		// is built without the lock, which every other request needs.
+		p := &pending{id: rand.Text(), connection: connection, target: req.target, settings: settings,
+			prompt: diagnose.Prompt(fmt.Sprintf("%s %s/%s", req.Kind, req.Namespace, req.Name), in), reply: maps.Clone(out)}
 		s.mu.Lock()
-		if !s.ai.Enabled() {
-			out["ai_error"] = "No AI provider is configured. Open AI settings."
-		} else {
-			// Nothing is sent yet: the user sees exactly what would be.
-			p := &pending{id: rand.Text(), connection: s.connection, target: req.target, settings: s.ai,
-				prompt: diagnose.Prompt(fmt.Sprintf("%s %s/%s", req.Kind, req.Namespace, req.Name), in)}
-			out["preview"] = map[string]string{"id": p.id, "provider": s.ai.Provider, "model": s.ai.Model,
-				"url": s.ai.BaseURL, "text": p.prompt}
-			p.reply = maps.Clone(out)
-			delete(p.reply, "preview")
+		switched := connection != s.connection
+		if !switched {
 			s.pending = p
 		}
 		s.mu.Unlock()
+		if switched {
+			fail(w, http.StatusConflict, errSwitched)
+			return
+		}
+		out["preview"] = map[string]string{"id": p.id, "provider": settings.Provider, "model": settings.Model,
+			"url": settings.BaseURL, "text": p.prompt}
 	}
 	respond(w, http.StatusOK, out)
 }
@@ -342,17 +348,21 @@ func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (di
 	}
 	sort.SliceStable(in.Lines, func(i, j int) bool { return in.Lines[i].Time.Before(in.Lines[j].Time) })
 
-	var events kube.List[kube.Event]
-	if err := c.Get(ctx, kube.Path("/api/v1", t.Namespace, "events"), url.Values{"limit": {"500"}}, &events); err != nil {
+	// The same warnings the problem list reads.
+	events, err := listAll[kube.Event](ctx, c, kube.Path("/api/v1", t.Namespace, "events"),
+		url.Values{"fieldSelector": {"type=Warning"}}, maxEvents)
+	if err != nil {
 		warnings = append(warnings, "events: "+err.Error())
 	}
-	names := map[string]bool{t.Name: true}
+	names := map[string]bool{}
 	for _, p := range pods {
 		names[p.Name] = true
 	}
-	for _, e := range events.Items {
+	for _, e := range events {
+		kind, name := e.InvolvedObject.Kind, e.InvolvedObject.Name
 		// A Deployment reports why it has no pods on its ReplicaSets.
-		if names[e.InvolvedObject.Name] || (t.Kind == "Deployment" && replicaSetOf(e, t.Name)) {
+		if (kind == "Pod" && names[name]) || (kind == t.Kind && name == t.Name) ||
+			(t.Kind == "Deployment" && replicaSetOf(e, t.Name)) {
 			in.Events = append(in.Events, e)
 		}
 	}

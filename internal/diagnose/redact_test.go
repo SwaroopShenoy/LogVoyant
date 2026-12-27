@@ -23,6 +23,19 @@ func TestRedactCommonShapes(t *testing.T) {
 		`login failed for LEAK@example.com`,
 		`client_secret => 'LEAK'`,
 		`GET /cb?access_token=LEAK&x=1`,
+		`{"headers":{"authorization":["Basic LEAK"]}}`,
+		`{"set-cookie":["connect.sid=LEAK; Path=/"]}`,
+		`{"password":["LEAK"]}`,
+		`mysqldump --password LEAK db`,
+		`helm --token LEAK`,
+		`sk_live_LEAK1234`,
+		`npm_LEAK1234`,
+		`hf_LEAK1234`,
+		`AccountName=x;AccountKey=LEAKabc123==`,
+		`https://x.blob.core.windows.net/c?sv=1&sig=LEAK`,
+		`https://s3.amazonaws.com/b?X-Amz-Signature=LEAK`,
+		`https://hooks.slack.com/services/T000/B000/LEAK`,
+		`passphrase=LEAK`,
 	} {
 		if out := Redact(in); strings.Contains(out, "LEAK") {
 			t.Errorf("%s -> %s", in, out)
@@ -65,5 +78,20 @@ func TestWorkloadWithoutPods(t *testing.T) {
 	}
 	if got := Run(Input{ScaledDown: true}); len(got) != 1 || got[0].Severity != "P3" {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestPrefixedKeyOverSeveralLines(t *testing.T) {
+	body := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEA"
+	line := func(text string) kube.Line { return kube.Line{Pod: "p", Container: "c", Text: text} }
+	for name, lines := range map[string][]kube.Line{
+		"whole key": {line("app | -----BEGIN PRIVATE KEY-----"), line("app | " + body), line("app | tail=="), line("app | -----END PRIVATE KEY-----")},
+		"no BEGIN":  {line("app | " + body), line("app | -----END PRIVATE KEY-----")},
+	} {
+		for _, got := range redactLines(lines) {
+			if strings.Contains(got.Text, body) || strings.Contains(got.Text, "tail==") {
+				t.Errorf("%s: %s", name, got.Text)
+			}
+		}
 	}
 }
