@@ -14,9 +14,9 @@ logvoyant --help
 |---|---|---|---|
 | `--port` | number | `3100` | Port to serve the UI on. The address is always `127.0.0.1`. `0` picks a free port. |
 | `--kubeconfig` | path or path list | see below | Kubeconfig to use. Separate several files with `:` (Linux, macOS) or `;` (Windows); the first file to define a name wins. Also forgets the remembered context and namespace. |
-| `--context` | name | see below | Kubeconfig context. Also resets the namespace to that context's default. A name that is not in the file is ignored. |
+| `--context` | name | see below | Kubeconfig context. Also resets the namespace to that context's default. LogVoyant stops with an error if the file has no context of that name. |
 | `--namespace` | name | see below | Namespace to show first. To see all namespaces, choose it in the UI. |
-| `--ai` | `anthropic`, `openai`, `groq`, `ollama` | from your environment | AI provider for **Ask AI**. |
+| `--ai` | `anthropic`, `openai`, `groq`, `ollama` | off | AI provider for **Ask AI**. |
 | `--ai-model` | model ID | provider's default | Required for `openai` and `ollama`, which have no default. |
 | `--ai-url` | URL | provider's URL | Base URL of a compatible API, for example `https://llm.internal/v1`. |
 | `--open` | | off | Open the UI in your browser. |
@@ -38,9 +38,11 @@ logvoyant --help
 - **Kubeconfig:** `--kubeconfig`, then `KUBECONFIG`, then the last one used, then `~/.kube/config`.
 - **Context:** `--context`, then the last one used, then the file's `current-context`.
 - **Namespace:** `--namespace`, then your last choice, then the context's namespace, then all namespaces.
-- **AI provider:** `--ai`, else the first of Anthropic, OpenAI and Groq that has a key in the environment.
+- **AI provider:** `--ai`, or your choice in **AI settings**. A key in the environment does not turn AI on by itself.
 
-`--ai-model` and `--ai-url` take effect only when a provider is chosen. An invalid `--ai` setup stops LogVoyant with an error; an invalid setup detected from the environment only turns AI off, with a message.
+`--ai-model` and `--ai-url` need `--ai`. An invalid AI setup stops LogVoyant with an error.
+
+Relative kubeconfig paths are turned into absolute ones before they are remembered.
 
 ## Access link
 

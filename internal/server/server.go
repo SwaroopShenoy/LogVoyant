@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +29,8 @@ type Prefs struct {
 	Namespace  string `json:"namespace"`
 	// AllNamespaces tells an empty Namespace apart from an unset one.
 	AllNamespaces bool `json:"all_namespaces"`
+	// KeepNamespace marks a namespace given on the command line.
+	KeepNamespace bool `json:"-"`
 }
 
 // PrefsPath is a per-user file in the temp directory.
@@ -44,6 +48,13 @@ func LoadPrefs(path string) Prefs {
 	if data, err := os.ReadFile(path); err == nil && private(filepath.Dir(path)) {
 		_ = json.Unmarshal(data, &p)
 	}
+	// A relative path would mean another file in another directory, and a
+	// kubeconfig can run commands.
+	for _, path := range filepath.SplitList(p.Kubeconfig) {
+		if !filepath.IsAbs(path) {
+			return Prefs{}
+		}
+	}
 	return p
 }
 
@@ -59,6 +70,9 @@ type Server struct {
 	connErr error
 	ai      ai.Settings
 
+	connection string   // changes with every connect
+	pending    *pending // an AI request waiting for confirmation
+
 	token         string
 	ticket        string
 	ticketExpires time.Time
@@ -70,21 +84,76 @@ func New(ui fs.FS, prefsPath string, prefs Prefs, aiSettings ai.Settings, token 
 	if prefs.Kubeconfig == "" {
 		prefs.Kubeconfig = kube.DefaultPath()
 	}
-	if err := s.connect(prefs); err != nil {
+	if err := s.connect(prefs, false); err != nil {
 		log.Printf("Not connected: %v", err)
 		s.prefs, s.connErr = prefs, err
 	}
 	return s
 }
 
-// connect switches cluster. On failure the previous connection stays.
-func (s *Server) connect(p Prefs) error {
+// absolute makes every path of a path list absolute.
+func absolute(pathList string) (string, error) {
+	var out []string
+	for _, path := range filepath.SplitList(pathList) {
+		if path == "" {
+			continue
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		out = append(out, abs)
+	}
+	return strings.Join(out, string(os.PathListSeparator)), nil
+}
+
+// CheckContext reports an error if the kubeconfig has no context of that name.
+func CheckContext(kubeconfig, name string) error {
+	if kubeconfig == "" {
+		kubeconfig = kube.DefaultPath()
+	}
+	cfg, err := kube.Load(kubeconfig)
+	if err != nil {
+		return err
+	}
+	if !hasContext(cfg, name) {
+		return unknownContext(cfg, name)
+	}
+	return nil
+}
+
+func unknownContext(cfg *kube.Config, name string) error {
+	var names []string
+	for _, c := range cfg.Contexts() {
+		names = append(names, c.Name)
+	}
+	return fmt.Errorf("no context %q in the kubeconfig (it has: %s)", name, strings.Join(names, ", "))
+}
+
+// connect switches cluster. On failure the previous connection stays. With
+// strict, a context that does not exist is an error; otherwise it is a
+// remembered name that no longer applies.
+func (s *Server) connect(p Prefs, strict bool) error {
+	path, err := absolute(p.Kubeconfig)
+	if err != nil {
+		return err
+	}
+	p.Kubeconfig = path
 	cfg, err := kube.Load(p.Kubeconfig)
 	if err != nil {
 		return err
 	}
-	if p.Context == "" || !hasContext(cfg, p.Context) {
-		p.Context, p.Namespace, p.AllNamespaces = cfg.DefaultContext(), "", false
+	if p.Context != "" && !hasContext(cfg, p.Context) {
+		if strict {
+			return unknownContext(cfg, p.Context)
+		}
+		p.Context = ""
+		if !p.KeepNamespace {
+			p.Namespace, p.AllNamespaces = "", false
+		}
+	}
+	if p.Context == "" {
+		p.Context = cfg.DefaultContext()
 	}
 	client, err := kube.NewClient(cfg, p.Context)
 	if err != nil {
@@ -100,6 +169,7 @@ func (s *Server) connect(p Prefs) error {
 		s.cluster.Close()
 	}
 	s.config, s.cluster, s.prefs, s.connErr = cfg, kube.NewCluster(client), p, nil
+	s.connection = rand.Text()
 	s.save()
 	return nil
 }
@@ -141,15 +211,30 @@ func (s *Server) Close() {
 	}
 }
 
-var errNotConnected = errors.New("not connected to a cluster")
+var (
+	errNotConnected = errors.New("not connected to a cluster")
+	errSwitched     = errors.New("the cluster was switched; reload the view")
+)
 
-func (s *Server) current() (*kube.Cluster, error) {
+// current returns the connected cluster. A request that names a connection is
+// refused if the cluster has been switched since, say by another tab.
+func (s *Server) current(connection string) (*kube.Cluster, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.cluster == nil {
 		return nil, errNotConnected
 	}
+	if connection != "" && connection != s.connection {
+		return nil, errSwitched
+	}
 	return s.cluster, nil
+}
+
+func statusOf(err error) int {
+	if errors.Is(err, errSwitched) {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 // Handler returns the HTTP handler.

@@ -36,7 +36,10 @@ func TestProviders(t *testing.T) {
 
 func TestEnvKeyStaysWithItsProvider(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "env-key")
-	s, err := FromEnv(Settings{})
+	if s, err := FromEnv(Settings{}); err != nil || s.Enabled() {
+		t.Fatalf("an environment key alone turned AI on: %+v %v", s, err)
+	}
+	s, err := FromEnv(Settings{Provider: "anthropic"})
 	if err != nil || s.Key != "env-key" || s.Model == "" {
 		t.Fatalf("%+v %v", s, err)
 	}

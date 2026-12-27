@@ -71,8 +71,7 @@ type snapshot struct {
 	Errors     []string       `json:"errors"`
 }
 
-func takeSnapshot(c *kube.Cluster, namespace string) snapshot {
-	view := c.View(namespace)
+func takeSnapshot(c *kube.Cluster, view *kube.View) snapshot {
 	out := snapshot{Namespaces: []string{}, Workloads: []workloadView{}, Pods: []podView{}, Errors: []string{}}
 	seen := map[string]bool{}
 	note := func(what string, err error) {
@@ -133,9 +132,9 @@ func takeSnapshot(c *kube.Cluster, namespace string) snapshot {
 
 // handleWatch pushes the resource tree whenever the cache changes.
 func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
-	cluster, err := s.current()
+	cluster, err := s.current(r.URL.Query().Get("connection"))
 	if err != nil {
-		fail(w, http.StatusBadRequest, err)
+		fail(w, statusOf(err), err)
 		return
 	}
 	namespace := r.URL.Query().Get("namespace")
@@ -149,12 +148,14 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 
+	view, release := cluster.View(namespace)
+	defer release()
 	out := startSSE(w)
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
 	var last string
 	for {
-		snap := takeSnapshot(cluster, namespace)
+		snap := takeSnapshot(cluster, view)
 		data, _ := json.Marshal(snap)
 		if string(data) != last {
 			last = string(data)
@@ -186,12 +187,12 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	t := targetFrom(q)
-	cluster, err := s.current()
+	cluster, err := s.current(q.Get("connection"))
 	if err == nil {
 		err = t.validate()
 	}
 	if err != nil {
-		fail(w, http.StatusBadRequest, err)
+		fail(w, statusOf(err), err)
 		return
 	}
 	tail, err := strconv.Atoi(q.Get("tail"))
@@ -209,7 +210,8 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	changed, unsubscribe := cluster.Subscribe()
 	defer unsubscribe()
-	view := cluster.View(t.Namespace)
+	view, release := cluster.View(t.Namespace)
+	defer release()
 	out := startSSE(w)
 	if err := t.wait(ctx, view); err != nil {
 		out.send("notice", err.Error())

@@ -23,6 +23,7 @@ func Follow(ctx context.Context, c *Client, pods func() []Pod, changed <-chan st
 		started  = map[string]bool{}
 		running  int
 		limited  bool
+		denied   bool
 		finished = make(chan struct{}, 1)
 	)
 	defer wg.Wait()
@@ -72,18 +73,30 @@ func Follow(ctx context.Context, c *Client, pods func() []Pod, changed <-chan st
 						default:
 						}
 					}()
+					report := func(err error) { notice(fmt.Sprintf("%s/%s: %v", pod, name, err)) }
 					err := followOne(ctx, c, namespace, pod, name, opts, emit, func() bool {
 						return slices.ContainsFunc(pods(), func(q Pod) bool {
 							s := q.ContainerStatus(name)
 							return q.Name == pod && s.RestartCount == status.RestartCount && s.State.Running != nil
 						})
-					})
-					if err != nil && ctx.Err() == nil {
-						notice(fmt.Sprintf("%s/%s: %v", pod, name, err))
-						mu.Lock()
-						delete(started, key) // retry on the next pod change
-						mu.Unlock()
+					}, report)
+					if err == nil || ctx.Err() != nil {
+						return
 					}
+					// Without permission, say so once and do not try again.
+					if code := Code(err); code == 401 || code == 403 {
+						mu.Lock()
+						defer mu.Unlock()
+						if !denied {
+							denied = true
+							notice(fmt.Sprintf("Cannot read logs: %v", err))
+						}
+						return
+					}
+					report(err)
+					mu.Lock()
+					delete(started, key) // retry on the next pod change
+					mu.Unlock()
 				}(p.Namespace, p.Name)
 			}
 		}
@@ -106,29 +119,44 @@ func Follow(ctx context.Context, c *Client, pods func() []Pod, changed <-chan st
 }
 
 // followOne reads one container log, resuming if the connection drops while
-// the container is still running.
+// the container is still running. The first failure is reported; a refusal is
+// returned at once.
 func followOne(ctx context.Context, c *Client, namespace, pod, container string, opts LogOptions,
-	emit func(Line), alive func() bool) error {
+	emit func(Line), alive func() bool, report func(error)) error {
 
 	var last time.Time
+	wait, told := 2*time.Second, false
 	for {
 		err := c.Logs(ctx, namespace, pod, container, opts, func(l Line) {
 			// sinceTime has one-second precision, so drop repeats after resuming.
 			if !opts.SinceTime.IsZero() && !l.Time.After(opts.SinceTime) {
 				return
 			}
-			last = l.Time
+			last, wait = l.Time, 2*time.Second
 			emit(l)
 		})
 		if !opts.Follow || ctx.Err() != nil {
 			return err
 		}
+		if code := Code(err); code == 401 || code == 403 || code == 404 {
+			return err
+		}
+		if err != nil && !told {
+			told = true
+			report(err)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(2 * time.Second):
+		case <-time.After(wait):
+		}
+		if err != nil {
+			wait = min(wait*2, 30*time.Second)
 		}
 		if !alive() {
+			if told {
+				return nil
+			}
 			return err
 		}
 		if !last.IsZero() {

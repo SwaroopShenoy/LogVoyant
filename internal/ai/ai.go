@@ -43,19 +43,12 @@ var presets = map[string]preset{
 	"ollama":    {"http://localhost:11434/v1", "", ""},
 }
 
-// FromEnv completes settings from presets and environment variables. With no
-// provider given, the first provider with a key in the environment is used.
+// FromEnv completes the settings of a chosen provider from presets and
+// environment variables. With no provider, AI stays off: a key that happens to
+// be in the environment must not turn it on.
 func FromEnv(s Settings) (Settings, error) {
 	if s.Provider == "" {
-		for _, name := range []string{"anthropic", "openai", "groq"} {
-			if os.Getenv(presets[name].keyEnv) != "" {
-				s.Provider = name
-				break
-			}
-		}
-		if s.Provider == "" {
-			return Settings{}, nil
-		}
+		return Settings{}, nil
 	}
 	p, ok := presets[s.Provider]
 	if !ok {

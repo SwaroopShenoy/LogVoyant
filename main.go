@@ -57,7 +57,7 @@ func run(args []string) error {
 	kubeconfig := fl.String("kubeconfig", "", "kubeconfig file (default $KUBECONFIG or ~/.kube/config)")
 	kubeContext := fl.String("context", "", "kubeconfig context")
 	namespace := fl.String("namespace", "", "namespace to show first")
-	provider := fl.String("ai", "", "AI provider: anthropic, openai, groq or ollama (default: from the API key in the environment)")
+	provider := fl.String("ai", "", "AI provider: anthropic, openai, groq or ollama (default: off)")
 	model := fl.String("ai-model", "", "AI model")
 	baseURL := fl.String("ai-url", "", "base URL of a compatible AI API")
 	open := fl.Bool("open", false, "open the browser")
@@ -75,11 +75,10 @@ func run(args []string) error {
 
 	settings, err := ai.FromEnv(ai.Settings{Provider: *provider, Model: *model, BaseURL: *baseURL, Key: os.Getenv("LOGVOYANT_AI_KEY")})
 	if err != nil {
-		if *provider != "" {
-			return err
-		}
-		log.Printf("AI disabled: %v", err)
-		settings = ai.Settings{}
+		return err
+	}
+	if *provider == "" && (*model != "" || *baseURL != "") {
+		return errors.New("--ai-model and --ai-url need --ai")
 	}
 
 	// Without it, other users of this machine could use the API as you.
@@ -101,7 +100,14 @@ func run(args []string) error {
 		prefs.Context, prefs.Namespace, prefs.AllNamespaces = *kubeContext, "", false
 	}
 	if *namespace != "" {
-		prefs.Namespace = *namespace
+		prefs.Namespace, prefs.KeepNamespace = *namespace, true
+	}
+
+	// A mistyped context must not silently connect somewhere else.
+	if *kubeContext != "" {
+		if err := server.CheckContext(prefs.Kubeconfig, *kubeContext); err != nil {
+			return err
+		}
 	}
 
 	ui, err := fs.Sub(uiFiles, "internal/web/ui")
@@ -129,7 +135,7 @@ func run(args []string) error {
 	address := fmt.Sprintf("http://%s", listener.Addr())
 	log.Printf("LogVoyant %s. Open %s/#token=%s", version, address, url.QueryEscape(token))
 	if settings.Enabled() {
-		log.Printf("AI: %s %s. Data is sent to %s only when you ask for an AI diagnosis.", settings.Provider, settings.Model, settings.BaseURL)
+		log.Printf("AI: %s %s. Data is sent to %s only after you review and confirm it.", settings.Provider, settings.Model, settings.BaseURL)
 	}
 	if *open {
 		openBrowser(address + "/?ticket=" + app.LaunchTicket())

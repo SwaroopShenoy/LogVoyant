@@ -25,6 +25,9 @@ type Input struct {
 	Pods   []kube.Pod
 	Events []kube.Event
 	Lines  []kube.Line
+
+	Conditions []kube.Condition // of the workload
+	ScaledDown bool             // the workload asks for no pods
 }
 
 type rule struct {
@@ -60,11 +63,11 @@ var logRules = []rule{
 		"Check the peer for restarts", "Align idle timeouts across proxies and clients"),
 	r(`deadlock|duplicate key|too many connections|SQLSTATE|relation .+ does not exist`, "P1", "Database error", "A database operation failed.",
 		"Check connection limits, migrations and the failing query"),
-	r(`unauthori[sz]ed|authentication failed|invalid (token|credentials|api key)|token (has )?expired|\b401\b`, "P2", "Authentication failure", "Credentials were rejected.",
+	r(`unauthori[sz]ed|authentication failed|invalid (token|credentials|api key)|token (has )?expired|(?:\bstatus|\bcode|HTTP/[\d.]+"?)[ =:"]*401\b`, "P2", "Authentication failure", "Credentials were rejected.",
 		"Check the Secret holding the credentials is current"),
-	r(`permission denied|EACCES|forbidden|\b403\b`, "P2", "Permission denied", "The process lacks permission for an operation.",
+	r(`permission denied|EACCES|forbidden|(?:\bstatus|\bcode|HTTP/[\d.]+"?)[ =:"]*403\b`, "P2", "Permission denied", "The process lacks permission for an operation.",
 		"Check the securityContext, volume ownership and RBAC"),
-	r(`rate.?limit|too many requests|\b429\b|throttl`, "P2", "Rate limited", "Requests are being throttled.",
+	r(`rate.?limit|too many requests|(?:\bstatus|\bcode|HTTP/[\d.]+"?)[ =:"]*429\b|throttl`, "P2", "Rate limited", "Requests are being throttled.",
 		"Back off exponentially", "Raise the quota"),
 	r(`no such file or directory|ENOENT`, "P2", "Missing file", "An expected file is missing.",
 		"Check volume mounts and the image contents"),
@@ -98,6 +101,7 @@ func (c *collector) add(f Finding, evidence string) {
 // Run returns findings, most severe first.
 func Run(in Input) []Finding {
 	c := &collector{byKey: map[string]*Finding{}}
+	workloadFindings(c, in)
 	for _, p := range in.Pods {
 		podFindings(c, p)
 	}
@@ -112,6 +116,27 @@ func Run(in Input) []Finding {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].Severity] < rank[out[j].Severity] })
 	return out
+}
+
+func workloadFindings(c *collector, in Input) {
+	if in.ScaledDown {
+		c.add(Finding{Severity: "P3", Title: "Scaled to zero", Detail: "The workload asks for no pods.",
+			Fixes: []string{"Scale it up if it should be running"}}, "")
+		return
+	}
+	for _, cond := range in.Conditions {
+		evidence := strings.TrimSpace(cond.Reason + ": " + cond.Message)
+		switch {
+		case cond.Type == "ReplicaFailure" && cond.Status == "True":
+			c.add(Finding{Severity: "P1", Title: "Pods cannot be created", Detail: "Kubernetes refused to create the pods.",
+				Fixes: []string{"Check quotas, limit ranges, admission policies and the service account"}}, evidence)
+		case cond.Type == "Progressing" && cond.Status == "False":
+			c.add(Finding{Severity: "P1", Title: "Rollout stalled", Detail: "The latest rollout is not making progress.",
+				Fixes: []string{"Check the newest pods and events"}}, evidence)
+		case cond.Type == "Available" && cond.Status == "False":
+			c.add(Finding{Severity: "P1", Title: "Workload unavailable", Detail: "Too few pods are available."}, evidence)
+		}
+	}
 }
 
 func podFindings(c *collector, p kube.Pod) {
@@ -163,6 +188,9 @@ func eventFinding(c *collector, e kube.Event) {
 		c.add(Finding{Severity: "P2", Title: "Health probe failing", Detail: "A liveness, readiness or startup probe is failing.",
 			Fixes: []string{"Check the probe path, port and timing"}}, evidence)
 	case "BackOff": // already covered by container state
+	case "FailedCreate":
+		c.add(Finding{Severity: "P1", Title: "Pods cannot be created", Detail: "Kubernetes refused to create the pods.",
+			Fixes: []string{"Check quotas, limit ranges, admission policies and the service account"}}, evidence)
 	default:
 		c.add(Finding{Severity: "P2", Title: "Warning event: " + e.Reason, Detail: "Kubernetes reported a warning."}, evidence)
 	}
@@ -171,10 +199,11 @@ func eventFinding(c *collector, e kube.Event) {
 func logFindings(c *collector, lines []kube.Line) {
 	var errorLines []kube.Line
 	for _, l := range lines {
-		if l.Level != "ERROR" && l.Level != "FATAL" && l.Level != "WARN" {
+		// A line without a level may well be an error.
+		if l.Level == "INFO" || l.Level == "DEBUG" {
 			continue
 		}
-		if l.Level != "WARN" {
+		if l.Level == "ERROR" || l.Level == "FATAL" {
 			errorLines = append(errorLines, l)
 		}
 		for _, rule := range logRules {
@@ -185,6 +214,9 @@ func logFindings(c *collector, lines []kube.Line) {
 			// Something that only appears in warnings is not critical.
 			if l.Level == "WARN" && rank[severity] < rank["P2"] {
 				severity = "P2"
+			}
+			if l.Level == "UNKNOWN" && rank[severity] < rank["P1"] {
+				severity = "P1"
 			}
 			c.add(Finding{Severity: severity, Title: rule.title, Detail: rule.detail, Fixes: rule.fixes}, l.Pod+": "+clip(l.Text))
 			break

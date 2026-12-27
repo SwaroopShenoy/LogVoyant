@@ -45,15 +45,15 @@ It uses `$KUBECONFIG` or `~/.kube/config`. In the UI you can browse to another k
 
 | Provider | Configure | Default model |
 |---|---|---|
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-opus-5-6` |
-| OpenAI | `OPENAI_API_KEY` and `--ai-model` | none |
-| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| Anthropic | `--ai anthropic` and `ANTHROPIC_API_KEY` | `claude-opus-5-6` |
+| OpenAI | `--ai openai --ai-model <name>` and `OPENAI_API_KEY` | none |
+| Groq | `--ai groq` and `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 | Ollama (local) | `--ai ollama --ai-model <name>` | none |
 | Any OpenAI-compatible API | `--ai openai --ai-url <url> --ai-model <name>` and `LOGVOYANT_AI_KEY` | none |
 
-Choose a provider with `--ai`, or in **AI settings**.
+AI is off until you choose a provider with `--ai` or in **AI settings**; a key in your environment does not turn it on by itself.
 
-Nothing is sent until you click **Ask AI**. Then pod status, events and recent log lines go to the provider. Common secret formats are masked, but masking is best-effort: do not use a remote provider for logs that must not leave your machine.
+**Ask AI** first shows you the text it would send: pod status, events and recent log lines. Nothing is sent until you confirm. Common secret formats and email addresses are masked, but masking is best-effort: read the preview, and do not use a remote provider for logs that must not leave your machine.
 
 ## Security
 

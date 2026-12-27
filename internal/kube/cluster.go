@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"sync"
+	"time"
 )
 
 // Kinds maps a workload kind to its API path segments.
@@ -32,18 +33,13 @@ type Cluster struct {
 	namespaces *Informer[Namespace]
 	views      map[string]*View
 	subs       map[chan struct{}]struct{}
-}
-
-// View is the watched pods and workloads of one namespace selection.
-type View struct {
-	Pods      *Informer[Pod]
-	Workloads map[string]*Informer[Workload] // by kind
+	idle       time.Duration
 }
 
 // NewCluster wraps a client with caches.
 func NewCluster(client *Client) *Cluster {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Cluster{Client: client, ctx: ctx, cancel: cancel, views: map[string]*View{}, subs: map[chan struct{}]struct{}{}}
+	c := &Cluster{Client: client, ctx: ctx, cancel: cancel, views: map[string]*View{}, subs: map[chan struct{}]struct{}{}, idle: viewIdle}
 	c.namespaces = NewInformer[Namespace](ctx, client, "/api/v1/namespaces", c.notify)
 	return c
 }
@@ -59,24 +55,6 @@ func (c *Cluster) Close() {
 
 // Namespaces returns the namespace cache.
 func (c *Cluster) Namespaces() State[Namespace] { return c.namespaces.Snapshot() }
-
-// View returns the caches for a namespace ("" for all), starting them if needed.
-func (c *Cluster) View(namespace string) *View {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if v, ok := c.views[namespace]; ok {
-		return v
-	}
-	v := &View{
-		Pods:      NewInformer[Pod](c.ctx, c.Client, Path("/api/v1", namespace, "pods"), c.notify),
-		Workloads: map[string]*Informer[Workload]{},
-	}
-	for _, k := range Kinds {
-		v.Workloads[k.Kind] = NewInformer[Workload](c.ctx, c.Client, Path(k.Group, namespace, k.Resource), c.notify)
-	}
-	c.views[namespace] = v
-	return v
-}
 
 // Subscribe returns a channel that signals when any cache changes.
 func (c *Cluster) Subscribe() (<-chan struct{}, func()) {

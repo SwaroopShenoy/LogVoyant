@@ -20,7 +20,7 @@ func TestParseLine(t *testing.T) {
 		`{"level":"error","msg":"x"}`:                  "ERROR",
 		"E0102 03:04:05.000000 1 x.go:1] sync failed":  "ERROR",
 		"panic: runtime error":                         "FATAL",
-		"an information booth":                         "INFO",
+		"an information booth":                         "UNKNOWN",
 		"\x1b[31mFATAL\x1b[0m could not start service": "FATAL",
 	} {
 		if got := ParseLine(in).Level; got != level {

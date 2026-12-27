@@ -180,7 +180,17 @@ type Workload struct {
 		NumberReady            int `json:"numberReady"`
 		DesiredNumberScheduled int `json:"desiredNumberScheduled"`
 		Succeeded              int `json:"succeeded"`
+
+		Conditions []Condition `json:"conditions"`
 	} `json:"status"`
+}
+
+// Condition is one aspect of a workload's state.
+type Condition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 // Event is a core/v1 event.

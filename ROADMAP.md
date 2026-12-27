@@ -27,7 +27,7 @@ LogVoyant stays a small, local, read-only troubleshooting tool. It is not a log 
 
 ## AI
 
-- [ ] Preview exactly what will be sent before it is sent
+- [x] Preview exactly what will be sent before it is sent
 - [ ] Test each provider for real: Anthropic, OpenAI, Groq, Ollama
 - [ ] Clear messages for a bad key, rate limit, timeout and unusable answer
 - [ ] Redaction tests with realistic tokens, connection strings and keys

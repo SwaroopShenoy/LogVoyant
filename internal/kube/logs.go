@@ -17,7 +17,7 @@ type Line struct {
 	Time      time.Time `json:"ts"`
 	Pod       string    `json:"pod"`
 	Container string    `json:"container"`
-	Level     string    `json:"level"` // FATAL, ERROR, WARN, INFO, DEBUG
+	Level     string    `json:"level"` // FATAL, ERROR, WARN, INFO, DEBUG, UNKNOWN
 	Text      string    `json:"text"`
 }
 
@@ -92,7 +92,7 @@ var levels = map[string]string{
 
 // ParseLine splits off the timestamp added by the API server and guesses the level.
 func ParseLine(s string) Line {
-	l := Line{Level: "INFO"}
+	l := Line{Level: "UNKNOWN"}
 	if stamp, rest, ok := strings.Cut(s, " "); ok {
 		if t, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
 			l.Time, s = t, rest

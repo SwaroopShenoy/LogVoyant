@@ -61,10 +61,27 @@ function applyStatus(next) {
     updateButtons();
 }
 
+let switching = false; // this tab is changing cluster itself
+
 async function connect(change) {
-    applyStatus(await api('connect', change));
+    switching = true;
+    try {
+        applyStatus(await api('connect', change));
+        select(null);
+        watch();
+    } finally {
+        switching = false;
+    }
+}
+
+// Another tab may have switched the cluster: show what is connected now.
+async function resync() {
+    const next = await api('status');
+    if (switching || next.connection === status.connection) return;
+    applyStatus(next);
     select(null);
     watch();
+    $('banner').textContent = `The cluster was switched elsewhere. Now showing context ${next.context}.`;
 }
 
 function watch() {
@@ -72,16 +89,16 @@ function watch() {
     tree = emptyTree();
     $('tree').replaceChildren(el('div', { className: 'item muted' }, status.connected ? 'Loading…' : 'Not connected'));
     if (!status.connected) return;
-    watchSource = new EventSource('api/watch?' + new URLSearchParams({ namespace: status.namespace, token }));
+    watchSource = new EventSource('api/watch?' + new URLSearchParams({ namespace: status.namespace, connection: status.connection, token }));
     watchSource.addEventListener('snapshot', event => {
         tree = JSON.parse(event.data);
         renderTree();
     });
-    watchSource.onopen = () => { $('banner').textContent = ''; };
+    watchSource.onopen = () => { if ($('banner').textContent.startsWith('Lost')) $('banner').textContent = ''; };
     watchSource.onerror = () => {
         $('banner').textContent = 'Lost connection to LogVoyant, retrying…';
         // A restarted LogVoyant has a new token, and says so here.
-        api('status').catch(err => { if (!(err instanceof TypeError)) report(err); });
+        resync().catch(err => { if (!(err instanceof TypeError)) report(err); });
     };
 }
 
@@ -261,7 +278,7 @@ function openLogs() {
     held = [];
     $('logs').replaceChildren();
     if (!selected) return;
-    const query = new URLSearchParams({ ...selected, container: $('container').value, previous: $('previous').checked, token });
+    const query = new URLSearchParams({ ...selected, container: $('container').value, previous: $('previous').checked, connection: status.connection, token });
     logSource = new EventSource(`api/logs?${query}&${$('range').value}`);
     const source = logSource;
     // The server replays recent lines on every connect.
@@ -298,28 +315,51 @@ async function diagnose(withAI) {
     const target = selected;
     const panel = $('findings');
     $('panel').classList.remove('hidden');
-    panel.replaceChildren(el('div', { className: 'card muted' }, withAI ? 'Asking the model…' : 'Checking…'));
+    panel.replaceChildren(el('div', { className: 'card muted' }, 'Checking…'));
     $('diagnose').disabled = $('ask-ai').disabled = true;
     try {
-        const result = await api('diagnose', { ...target, ai: withAI });
-        if (!same(target, selected)) return;
-        const nodes = [];
-        if (result.ai) {
-            nodes.push(card(result.ai.summary, result.ai.severity,
-                [el('div', { className: 'muted' }, 'AI answer, verify before acting'), el('p', {}, result.ai.root_cause), list(result.ai.fixes)]));
-        }
-        if (result.ai_error) nodes.push(el('div', { className: 'card bad' }, result.ai_error));
-        nodes.push(...result.findings.map(f => card(f.title, f.severity,
-            [el('div', {}, f.detail), list(f.fixes), ...(f.evidence || []).map(e => el('code', {}, e))])));
-        if (!result.findings.length) nodes.push(el('div', { className: 'card ok' }, 'The rules found no problems.'));
-        nodes.push(el('div', { className: 'card muted' }, `Checked ${result.pods} pod(s) and ${result.lines} log lines.`,
-            ...result.warnings.map(w => el('code', {}, w))));
-        panel.replaceChildren(...nodes);
+        const request = { ...target, ai: withAI, connection: status.connection };
+        render(target, await api('diagnose', request), request);
     } catch (err) {
         panel.replaceChildren(el('div', { className: 'card bad' }, err.message));
     } finally {
         updateButtons();
     }
+}
+
+// What would be sent to the model, and the button that sends it.
+function previewCard(target, preview, request) {
+    const send = el('button', { className: 'primary' }, `Send to ${preview.provider}`);
+    send.onclick = async () => {
+        send.disabled = true;
+        send.textContent = 'Asking the model…';
+        try {
+            render(target, await api('diagnose', { ...request, approve: preview.id }), request);
+        } catch (err) {
+            send.replaceWith(el('div', { className: 'bad' }, err.message));
+        }
+    };
+    return card('Review before sending', null, [
+        el('div', {}, `Model ${preview.model} at ${preview.url}. Nothing has been sent yet. Common secrets are masked, but check.`),
+        el('pre', {}, preview.text), send]);
+}
+
+function render(target, result, request) {
+    if (!same(target, selected)) return;
+    const panel = $('findings');
+    const nodes = [];
+    if (result.preview) nodes.push(previewCard(target, result.preview, request));
+    if (result.ai) {
+        nodes.push(card(result.ai.summary, result.ai.severity,
+            [el('div', { className: 'muted' }, 'AI answer, verify before acting'), el('p', {}, result.ai.root_cause), list(result.ai.fixes)]));
+    }
+    if (result.ai_error) nodes.push(el('div', { className: 'card bad' }, result.ai_error));
+    nodes.push(...result.findings.map(f => card(f.title, f.severity,
+        [el('div', {}, f.detail), list(f.fixes), ...(f.evidence || []).map(e => el('code', {}, e))])));
+    if (!result.findings.length) nodes.push(el('div', { className: 'card ok' }, 'The rules found no problems.'));
+    nodes.push(el('div', { className: 'card muted' }, `Checked ${result.pods} pod(s) and ${result.lines} log lines.`,
+        ...result.warnings.map(w => el('code', {}, w))));
+    panel.replaceChildren(...nodes);
 }
 
 // ---- controls ----

@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +24,9 @@ type status struct {
 	Error     string             `json:"error,omitempty"`
 	Contexts  []kube.ContextInfo `json:"contexts"`
 	Server    string             `json:"server"` // API server of the connected cluster
-	AI        aiStatus           `json:"ai"`
+	// Connection identifies this connection in later requests.
+	Connection string   `json:"connection"`
+	AI         aiStatus `json:"ai"`
 }
 
 type aiStatus struct {
@@ -36,7 +40,7 @@ func (s *Server) status() status {
 	out := status{Prefs: s.prefs, Connected: s.cluster != nil, Contexts: []kube.ContextInfo{},
 		AI: aiStatus{s.ai, s.ai.Key != ""}}
 	if s.cluster != nil {
-		out.Server = s.cluster.Server()
+		out.Server, out.Connection = s.cluster.Server(), s.connection
 	}
 	if s.config != nil {
 		out.Contexts = s.config.Contexts()
@@ -61,7 +65,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		p.Kubeconfig = s.prefs.Kubeconfig
 	}
 	s.mu.RUnlock()
-	if err := s.connect(p); err != nil {
+	if err := s.connect(p, true); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
@@ -168,61 +172,119 @@ func (t target) wait(ctx context.Context, view *kube.View) error {
 	}
 }
 
+// pending is an AI request the user has been shown but not yet confirmed.
+type pending struct {
+	id, connection string
+	target         target
+	settings       ai.Settings
+	prompt         string
+	reply          map[string]any
+}
+
 func (s *Server) handleDiagnose(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		target
-		AI bool `json:"ai"`
+		Connection string `json:"connection"`
+		AI         bool   `json:"ai"`
+		// Approve is the id of a preview the user agreed to send.
+		Approve string `json:"approve"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	cluster, err := s.current()
+	cluster, err := s.current(req.Connection)
 	if err == nil {
 		err = req.validate()
 	}
 	if err != nil {
-		fail(w, http.StatusBadRequest, err)
+		fail(w, statusOf(err), err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 	defer cancel()
+	if req.Approve != "" {
+		s.send(ctx, w, req.Approve, req.target)
+		return
+	}
 
-	view := cluster.View(req.Namespace)
+	view, release := cluster.View(req.Namespace)
+	defer release()
 	if err := req.wait(ctx, view); err != nil {
 		fail(w, http.StatusBadGateway, err)
 		return
 	}
-	in, warnings := gather(ctx, cluster, req.target, req.pods(view)())
-	if len(in.Pods) == 0 {
-		fail(w, http.StatusNotFound, errors.New("no pods found for this target"))
+	var workload *kube.Workload
+	if req.Kind != "Pod" {
+		for _, item := range view.Workloads[req.Kind].Snapshot().Items {
+			if item.Namespace == req.Namespace && item.Name == req.Name {
+				workload = &item
+			}
+		}
+	}
+	pods := req.pods(view)()
+	// A workload with no pods is often the problem to explain.
+	if len(pods) == 0 && workload == nil {
+		fail(w, http.StatusNotFound, fmt.Errorf("%s %s/%s was not found", req.Kind, req.Namespace, req.Name))
 		return
+	}
+	in, warnings := gather(ctx, cluster, req.target, pods)
+	if workload != nil {
+		in.Conditions = workload.Status.Conditions
+		in.ScaledDown = workload.Spec.Replicas != nil && *workload.Spec.Replicas == 0
 	}
 	findings := diagnose.Run(in)
 	out := map[string]any{"findings": findings, "pods": len(in.Pods), "lines": len(in.Lines), "warnings": warnings}
 
 	if req.AI {
-		s.mu.RLock()
-		settings := s.ai
-		s.mu.RUnlock()
-		if !settings.Enabled() {
+		s.mu.Lock()
+		if !s.ai.Enabled() {
 			out["ai_error"] = "No AI provider is configured. Open AI settings."
 		} else {
-			prompt := diagnose.Prompt(fmt.Sprintf("%s %s/%s", req.Kind, req.Namespace, req.Name), in, findings)
-			answer, err := ai.Analyze(ctx, settings, prompt)
-			if err != nil {
-				out["ai_error"] = err.Error()
-			} else {
-				out["ai"] = answer
-			}
+			// Nothing is sent yet: the user sees exactly what would be.
+			p := &pending{id: rand.Text(), connection: s.connection, target: req.target, settings: s.ai,
+				prompt: diagnose.Prompt(fmt.Sprintf("%s %s/%s", req.Kind, req.Namespace, req.Name), in)}
+			out["preview"] = map[string]string{"id": p.id, "provider": s.ai.Provider, "model": s.ai.Model,
+				"url": s.ai.BaseURL, "text": p.prompt}
+			p.reply = map[string]any{"findings": findings, "pods": len(in.Pods), "lines": len(in.Lines), "warnings": warnings}
+			s.pending = p
 		}
+		s.mu.Unlock()
 	}
 	respond(w, http.StatusOK, out)
+}
+
+// send passes a confirmed preview to the provider, unchanged and only once.
+func (s *Server) send(ctx context.Context, w http.ResponseWriter, id string, t target) {
+	s.mu.Lock()
+	p := s.pending
+	ok := p != nil && equal(id, p.id) && p.connection == s.connection && p.target == t
+	if ok {
+		s.pending = nil
+	}
+	s.mu.Unlock()
+	if !ok {
+		fail(w, http.StatusConflict, errors.New("this preview has expired; click Ask AI again"))
+		return
+	}
+	answer, err := ai.Analyze(ctx, p.settings, p.prompt)
+	if err != nil {
+		p.reply["ai_error"] = err.Error()
+	} else {
+		p.reply["ai"] = answer
+	}
+	respond(w, http.StatusOK, p.reply)
 }
 
 const (
 	sampleContainers = 20
 	sampleLines      = 150
 )
+
+// replicaSetOf matches <deployment>-<hash>, where the hash has no dash.
+func replicaSetOf(e kube.Event, deployment string) bool {
+	hash, ok := strings.CutPrefix(e.InvolvedObject.Name, deployment+"-")
+	return ok && e.InvolvedObject.Kind == "ReplicaSet" && !strings.Contains(hash, "-")
+}
 
 // gather reads recent logs, including the previous run of restarted
 // containers, and the events of the target and its pods.
@@ -277,7 +339,8 @@ func gather(ctx context.Context, c *kube.Cluster, t target, pods []kube.Pod) (di
 		names[p.Name] = true
 	}
 	for _, e := range events.Items {
-		if names[e.InvolvedObject.Name] {
+		// A Deployment reports why it has no pods on its ReplicaSets.
+		if names[e.InvolvedObject.Name] || (t.Kind == "Deployment" && replicaSetOf(e, t.Name)) {
 			in.Events = append(in.Events, e)
 		}
 	}

@@ -9,3 +9,6 @@
 # local test credentials, never commit
 /no-git/
 *.exe~
+
+# local audit reports
+/audit/
