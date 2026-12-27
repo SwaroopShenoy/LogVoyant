@@ -1,0 +1,65 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+      - run: go vet ./...
+      - run: go test ./...
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          test -z "$(gofmt -l .)"
+          go test -race ./...
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+      - run: sh scripts/package.sh v0.0.0-ci
+      - name: Install from the built archives
+        run: |
+          python3 -m http.server 8000 --directory dist >/dev/null 2>&1 &
+          sleep 2
+          BASE_URL=http://127.0.0.1:8000 INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+
+  cluster:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.5
+      - uses: helm/kind-action@v1
+      - name: Diagnose a crashing deployment in a real cluster
+        run: |
+          kubectl create deployment crasher --image=busybox -- sh -c 'echo ERROR connection refused; exit 1'
+          for i in $(seq 60); do
+            kubectl get pods | grep -q 'CrashLoopBackOff\|Error' && break
+            sleep 2
+          done
+          go build -o logvoyant .
+          export LOGVOYANT_TOKEN=ci-smoke-test-token
+          ./logvoyant > server.log 2>&1 &
+          sleep 3
+          curl -sN --max-time 10 -H "X-Logvoyant-Token: $LOGVOYANT_TOKEN" 'http://127.0.0.1:3100/api/logs?namespace=default&kind=Deployment&name=crasher' > logs.txt || true
+          grep -q 'connection refused' logs.txt
+          curl -sf -H 'Content-Type: application/json' -H "X-Logvoyant-Token: $LOGVOYANT_TOKEN" -d '{"namespace":"default","kind":"Deployment","name":"crasher"}' \
+            http://127.0.0.1:3100/api/diagnose | tee diagnosis.json
+          grep -q 'Connection refused' diagnosis.json

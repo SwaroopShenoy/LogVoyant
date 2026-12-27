@@ -1,231 +1,91 @@
-# 🔍 LogVoyant
+# LogVoyant
 
-**AI-powered log analysis in your browser. Zero setup, works offline.**
+**Find out why something is broken in Kubernetes.** A small local tool that reads pod state, events and logs and tells you what is wrong, with the evidence. One binary, no dependencies, read-only, works offline.
 
-Stop grepping through logs. LogVoyant auto-discovers your logs, analyzes them for errors, and suggests fixes—all in a single binary with zero configuration.
+![LogVoyant listing what is broken in a namespace](docs/screenshot.png)
 
-```bash
-curl -sSL https://logvoyant.sh | sh
-logvoyant start
-# → Open http://localhost:3100
+LogVoyant is for the moment when something is broken and you want to see why, including failures that happen before there is a single log line: pods that cannot be scheduled, images that will not pull, missing config, volumes that will not mount, exceeded quotas. It is not a log store or a monitoring system: it does not replace Loki, ELK or your alerts.
+
+## Install
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SwaroopShenoy/LogVoyant/main/install.sh | sh
 ```
 
----
+Windows (PowerShell):
 
-## Why LogVoyant?
-
-**Not another enterprise monitoring platform.** LogVoyant is built for developers who need quick answers, not complex dashboards.
-
-- **Zero Setup** - No YAML. No agents. No database. Just run it.
-- **Works Offline** - Pattern matching built-in. LLM analysis optional.
-- **Context-Aware** - Remembers past issues. Connects the dots across analyses.
-- **Local-First** - Your logs stay on your machine. No cloud required.
-- **One Binary** - 10MB, no dependencies, runs anywhere.
-
-Perfect for:
-- 🐛 Debugging failed deployments
-- 🔥 Troubleshooting prod incidents locally
-- 📚 Learning from past issues
-- ⚡ Quick log analysis without Datadog bills
-
----
-
-## Features
-
-### 🎯 Auto-Discovery
-Automatically finds and tails logs from:
-- Kubernetes pods (via `kubectl`)
-- Docker containers
-- Local files (`/var/log/*`)
-
-### 🧠 Smart Analysis
-- **Pattern Matching**: 20+ common errors (OOMKilled, CrashLoopBackOff, timeouts)
-- **LLM Analysis**: Optional AI-powered root cause analysis (free Groq API)
-- **Historical Context**: Tracks recurring issues and suggests fixes based on past analyses
-
-### 📊 Clean Web UI
-- Live log streaming
-- Side-by-side logs and analysis
-- Timeline of past issues
-- Mark issues as resolved
-
-### 🚀 Zero Config
-```bash
-logvoyant start
-# That's it. UI opens at localhost:3100
+```powershell
+irm https://raw.githubusercontent.com/SwaroopShenoy/LogVoyant/main/install.ps1 | iex
 ```
 
----
+Set `VERSION=v0.1.0` to pin a release and `INSTALL_DIR` to choose the folder. You can also download an archive from [Releases](https://github.com/SwaroopShenoy/LogVoyant/releases).
 
-## Quick Start
+## Use
 
-### Install
-```bash
-# macOS / Linux
-curl -sSL https://logvoyant.sh | sh
-
-# Or download from releases
-# https://github.com/SwaroopShenoy/logvoyant/releases
+```sh
+logvoyant --open       # start and open the browser
+logvoyant              # or open the link it prints
+logvoyant --kubeconfig ./staging.yaml --context staging --namespace shop
 ```
 
-### Run
-```bash
-logvoyant start
+The link carries an access token, so use it rather than the bare address. All flags and environment variables are in the [command line reference](docs/CLI.md).
 
-# With AI analysis (optional)
-export GROQ_API_KEY=your_key_here  # Get free key at groq.com
-logvoyant start
+It uses `$KUBECONFIG` or `~/.kube/config`. In the UI you can browse to another kubeconfig file and switch between its contexts. Star workloads and namespaces to keep them at the top; favourites are stored in your browser.
 
-# Custom port
-logvoyant start --port 8080
+- Opening a namespace lists what is broken: workloads, pods, volume claims, nodes and warning events.
+- Browse by namespace: Deployments, StatefulSets, DaemonSets, Jobs and Pods, updated live.
+- Select a workload to follow the logs of all its pods together, including pods that appear later.
+- Read the log of the run before a restart with **previous**.
+- Filter by level, search, pause and download.
+- **Diagnose** checks one workload or pod: its state, events, recent logs and the logs from before a restart, against built-in rules.
+- **Ask AI** adds a model's explanation, if you configure one.
+
+## AI (optional)
+
+| Provider | Configure | Default model |
+|---|---|---|
+| Anthropic | `--ai anthropic` and `ANTHROPIC_API_KEY` | `claude-opus-5-6` |
+| OpenAI | `--ai openai --ai-model <name>` and `OPENAI_API_KEY` | none |
+| Groq | `--ai groq` and `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| Ollama (local) | `--ai ollama --ai-model <name>` | none |
+| Any OpenAI-compatible API | `--ai openai --ai-url <url> --ai-model <name>` and `LOGVOYANT_AI_KEY` | none |
+
+Give the key in **AI settings** or an environment variable rather than on the command line ([why](docs/CLI.md#giving-an-api-key)). AI is off until you choose a provider with `--ai` or in **AI settings**; a key in your environment does not turn it on by itself.
+
+**Ask AI** first shows you the text it would send: pod status, events and recent log lines. Nothing is sent until you confirm. Common secret formats and email addresses are masked, but masking is best-effort: read the preview, and do not use a remote provider for logs that must not leave your machine.
+
+## Security
+
+- Only `GET` requests are made to your cluster.
+- It listens on `127.0.0.1` only, and its API needs the access token from the start-up link.
+- A kubeconfig can run commands to fetch credentials. Only open kubeconfig files you trust.
+- AI keys stay in memory. The only file written is a small preferences file in your temp directory (kubeconfig path, context, namespace).
+
+## Cluster access
+
+You need `get`, `list` and `watch` on pods, `pods/log`, events and the workload types, plus `namespaces` to fill the namespace list. `list` on `nodes` and `persistentvolumeclaims` lets the problem list cover them; without it they are reported as not checked. With access to only some namespaces, choose “Other…” in the namespace list and type the name.
+
+Token, client certificate, basic and exec-plugin authentication work, so EKS, GKE, AKS and Rancher do too; exec plugins such as `aws` must be installed. The legacy `auth-provider` setting is not supported.
+
+## Limits
+
+- Logs come from the cluster, so you see only what the node still has: the current run and the previous one. Deleted pods' logs are gone.
+- One view follows at most 40 containers.
+- Browsers allow about six live connections per server, so three or more open tabs can stall.
+
+## Planned
+
+A built-in MCP server, and Bedrock, Vertex AI and Gemini as AI providers. See the [roadmap](ROADMAP.md).
+
+## Build from source
+
+```sh
+go build -o logvoyant .
+go test ./...
 ```
-
-### Use
-1. Open `http://localhost:3100`
-2. Select a log stream
-3. Click **Analyze** to get insights
-4. See root cause + suggested fixes
-
----
-
-## How It Works
-
-```
-Your Logs → Auto-Discover → Tail → Analyze → Show Insights
-                ↓            ↓        ↓
-            kubectl      Stream   Pattern
-            docker        to UI    Matching
-            files                    +
-                                  LLM (opt)
-```
-
-**Context Tracking:**
-Every analysis is stored as context. Future analyses reference past issues to give you better insights over time.
-
-Example:
-```
-Analysis 1 (10:00 AM): "DB_HOST env var missing"
-Analysis 2 (11:00 AM): "Still timing out - network policy issue"
-                       ↳ References previous DB_HOST context
-```
-
----
-
-## Screenshots
-
-*Coming soon - UI is being built!*
-
----
-
-## Comparison
-
-| Feature | LogVoyant | Datadog | ELK Stack | grep |
-|---------|-----------|---------|-----------|------|
-| Setup time | 10 seconds | Hours | Days | 0s |
-| Cost | Free | $$$$$ | Self-host | Free |
-| AI Analysis | ✅ | ✅ | ❌ | ❌ |
-| Works Offline | ✅ | ❌ | ✅ | ✅ |
-| Context Tracking | ✅ | ✅ | ❌ | ❌ |
-| Local-first | ✅ | ❌ | ✅ | ✅ |
-
----
-
-## Roadmap
-
-### v0.1 (MVP) - In-progress
-- [x] Web UI
-- [x] Auto-discovery (kubectl, docker, files)
-- [x] Pattern matching
-- [ ] LLM integration (Groq)
-- [ ] Context tracking
-
-### v0.2
-- [ ] TUI mode (terminal UI)
-- [ ] Multiple LLM providers (Claude, GPT)
-- [ ] Export reports (Markdown, JSON)
-- [ ] Anomaly detection (error rate spikes)
-
-### v0.3
-- [ ] Valkey/Redis backend (persistent storage)
-- [ ] Notifications
-- [ ] Custom pattern library
-- [ ] Multi-cluster support
-
----
-
-## Configuration
-
-LogVoyant works with zero config, but you can customize it:
-
-```yaml
-# ~/.logvoyant/config.yaml (optional)
-
-sources:
-  - type: kubectl
-    namespaces: ["prod", "staging"]
-  - type: docker
-  - type: file
-    paths: ["/var/log/app/*.log"]
-
-analyzer:
-  provider: groq  # or claude, openai
-  api_key: ${GROQ_API_KEY}
-  fallback_enabled: true
-
-storage:
-  path: ~/.logvoyant/logs.db
-  max_lines_per_stream: 10000
-```
-
----
-
-## Development
-
-```bash
-# Clone
-git clone https://github.com/SwaroopShenoy/logvoyant
-cd logvoyant
-
-# Run
-go run main.go
-
-# Build
-go build -o logvoyant main.go
-
-```
-
----
-
-## Contributing
-
-PRs welcome! This is a learning project and community contributions are encouraged.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
----
 
 ## License
 
-Apache License 2.0 - see [LICENSE](LICENSE)
-
-**Copyright © 2025 Swaroop Shenoy**
-
----
-
-## Credits
-
-Built by [@SwaroopShenoy](https://github.com/SwaroopShenoy)
-
-Inspired by frustration with complex log analysis tools.
-
----
-
-## Support
-
-- 🐛 [Report a bug](https://github.com/SwaroopShenoy/logvoyant/issues)
-- 💡 [Request a feature](https://github.com/SwaroopShenoy/logvoyant/issues)
-- 💬 [Discussions](https://github.com/SwaroopShenoy/logvoyant/discussions)
-
----
-
-**Star ⭐ this repo if LogVoyant helped you debug something!**
+[Apache 2.0](LICENSE)
