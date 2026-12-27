@@ -20,6 +20,7 @@ logvoyant --help
 | `--ai-model` | model ID | provider's default | Required for `openai` and `ollama`, which have no default. |
 | `--ai-url` | URL | provider's URL | Base URL of a compatible API, for example `https://llm.internal/v1`. |
 | `--ai-key` | key | from the environment | API key. **Not recommended:** see [Giving an API key](#giving-an-api-key). |
+| `--ai-key-file` | path | | File that contains only the API key. |
 | `--open` | | off | Open the UI in your browser. |
 | `--help`, `-h` | | | Print usage. |
 
@@ -41,7 +42,7 @@ logvoyant --help
 - **Namespace:** `--namespace`, then your last choice, then the context's namespace, then all namespaces.
 - **AI provider:** `--ai`, or your choice in **AI settings**. A key in the environment does not turn AI on by itself.
 
-`--ai-key`, `--ai-model` and `--ai-url` need `--ai`. An invalid AI setup stops LogVoyant with an error.
+`--ai-key`, `--ai-key-file`, `--ai-model` and `--ai-url` need `--ai`. An invalid AI setup stops LogVoyant with an error.
 
 Relative kubeconfig paths are turned into absolute ones before they are remembered.
 
@@ -65,9 +66,15 @@ LogVoyant keeps a key in memory and never writes it to disk. In order of prefere
    ```
 
    Programs you start from that shell can read it, including kubeconfig credential plugins that LogVoyant runs.
-3. **`--ai-key`, only if you must.** Other users of the machine may see it in the process list, and your shell saves it in its history. LogVoyant warns when you use it.
+3. **Keep it in a file** and pass `--ai-key-file`. The file holds only the key. It stays on disk in plain text, so keep it outside any repository and readable only by you (`chmod 600`; LogVoyant warns on Linux and macOS if it is not).
 
-`--ai-key` wins over `LOGVOYANT_AI_KEY`, which wins over the provider's variable. A key alone does not turn AI on: you still need `--ai`.
+   ```sh
+   logvoyant --ai groq --ai-key-file ~/.config/logvoyant/groq.key
+   ```
+
+4. **`--ai-key`, only if you must.** Other users of the machine may see it in the process list, and your shell saves it in its history. LogVoyant warns when you use it.
+
+`--ai-key-file` or `--ai-key` (not both) wins over `LOGVOYANT_AI_KEY`, which wins over the provider's variable. A key alone does not turn AI on: you still need `--ai`.
 
 ## Access link
 

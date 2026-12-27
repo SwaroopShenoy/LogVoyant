@@ -61,6 +61,7 @@ func run(args []string) error {
 	model := fl.String("ai-model", "", "AI model")
 	baseURL := fl.String("ai-url", "", "base URL of a compatible AI API")
 	apiKey := fl.String("ai-key", "", "AI API key; prefer the environment variable, as other users can see command lines")
+	keyFile := fl.String("ai-key-file", "", "file that contains only the AI API key")
 	open := fl.Bool("open", false, "open the browser")
 	fl.Usage = func() {
 		fmt.Fprint(fl.Output(), "Usage: logvoyant [flags]\n       logvoyant version\n\nFlags:\n")
@@ -74,18 +75,28 @@ func run(args []string) error {
 		return fmt.Errorf("unexpected argument %q", fl.Arg(0))
 	}
 
+	if *apiKey != "" && *keyFile != "" {
+		return errors.New("use --ai-key-file or --ai-key, not both")
+	}
 	key := *apiKey
+	if key != "" {
+		log.Print("Warning: a key given with --ai-key shows in the process list and your shell history. Use an environment variable or --ai-key-file instead.")
+	}
+	if *keyFile != "" {
+		var err error
+		if key, err = readKeyFile(*keyFile); err != nil {
+			return err
+		}
+	}
 	if key == "" {
 		key = os.Getenv("LOGVOYANT_AI_KEY")
-	} else {
-		log.Print("Warning: a key given with --ai-key shows in the process list and your shell history. Use an environment variable instead.")
 	}
 	settings, err := ai.FromEnv(ai.Settings{Provider: *provider, Model: *model, BaseURL: *baseURL, Key: key})
 	if err != nil {
 		return err
 	}
-	if *provider == "" && (*model != "" || *baseURL != "" || *apiKey != "") {
-		return errors.New("--ai-model, --ai-url and --ai-key need --ai")
+	if *provider == "" && (*model != "" || *baseURL != "" || *apiKey != "" || *keyFile != "") {
+		return errors.New("--ai-model, --ai-url, --ai-key and --ai-key-file need --ai")
 	}
 
 	// Without it, other users of this machine could use the API as you.
