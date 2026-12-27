@@ -12,7 +12,7 @@ LogVoyant stays a small, local, read-only troubleshooting tool. It is not a log 
 - [x] Command line reference
 - [x] CI passes on Linux, macOS and Windows, including the real-cluster smoke test
 - [ ] Manual pass over every UI control against a real cluster
-- [ ] One real AI call with at least one provider
+- [x] One real AI call with at least one provider
 - [ ] Run the released binary on Linux and macOS
 - [ ] Security and code audit
 - [x] `SECURITY.md` with how to report a problem

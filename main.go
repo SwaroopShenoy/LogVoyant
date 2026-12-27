@@ -64,7 +64,7 @@ func run(args []string) error {
 	fl.Usage = func() {
 		fmt.Fprint(fl.Output(), "Usage: logvoyant [flags]\n       logvoyant version\n\nFlags:\n")
 		fl.PrintDefaults()
-		fmt.Fprint(fl.Output(), "\nAI keys are read from ANTHROPIC_API_KEY, OPENAI_API_KEY or GROQ_API_KEY,\nor from LOGVOYANT_AI_KEY for a custom --ai-url.\nSet LOGVOYANT_TOKEN (16+ characters) to keep the same link between runs.\nAll options: https://github.com/SwaroopShenoy/LogVoyant/blob/main/docs/CLI.md\n")
+		fmt.Fprint(fl.Output(), "\nAI keys are read from ANTHROPIC_API_KEY, OPENAI_API_KEY or GROQ_API_KEY,\nor from LOGVOYANT_AI_KEY for a custom --ai-url.\nScripts can choose the access token with LOGVOYANT_TOKEN (16+ characters).\nAll options: https://github.com/SwaroopShenoy/LogVoyant/blob/main/docs/CLI.md\n")
 	}
 	if err := fl.Parse(args); err != nil {
 		return err

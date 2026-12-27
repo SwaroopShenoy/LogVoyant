@@ -54,7 +54,7 @@ http://127.0.0.1:3100/#token=K7QD...
 
 Open that link once. The browser remembers the token for that port, so reloads and new tabs work until LogVoyant restarts. `--open` does this for you with a one-time link.
 
-To keep one link across restarts (to bookmark it, or for scripts), set `LOGVOYANT_TOKEN` to a long random value. Anyone who has it can use LogVoyant as you while it runs.
+Scripts that need to know the token in advance can set `LOGVOYANT_TOKEN` to a long random value. Make a new one for each run and do not store or bookmark it: anyone who has it can use LogVoyant as you, and on a shared machine another user could capture a reused one.
 
 Scripts send the token in a header:
 
