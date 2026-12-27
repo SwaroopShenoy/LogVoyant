@@ -6,11 +6,15 @@ import (
 	"io"
 	"log"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 )
 
 const maxKeyFile = 8 << 10
+
+// NAME=value. A key that ends in = padding does not match.
+var assignment = regexp.MustCompile(`^[A-Z][A-Z0-9_]*=[^=]`)
 
 // readKeyFile returns the key that is the whole content of the file. Errors
 // never include what was read.
@@ -30,7 +34,8 @@ func readKeyFile(path string) (string, error) {
 	}
 	// Editors on Windows may add a byte order mark.
 	key := strings.TrimSpace(strings.TrimPrefix(string(data), "\ufeff"))
-	if key == "" || strings.ContainsAny(key, " \t\r\n") {
+	// A line from a .env file or a quoted value is not a key.
+	if key == "" || strings.ContainsAny(key, " \t\r\n\"'") || assignment.MatchString(key) {
 		return "", errors.New("--ai-key-file: the file must contain only the key")
 	}
 	return key, nil

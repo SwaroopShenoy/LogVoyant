@@ -19,19 +19,29 @@ func (in *Input) About(w Workload) {
 	}
 }
 
-// A liveness probe that restarted a container matters for a while afterwards.
-const recentProbe = 10 * time.Minute
+const (
+	// A warning not repeated for this long is over, unless its subject is still
+	// short of something.
+	staleAfter = 15 * time.Minute
+	// Failing probes are normal while a pod starts, unless they keep failing.
+	startup       = 5 * time.Minute
+	startupErrors = 10
+	// How long a probe warning of a ready pod stays relevant.
+	recentProbe = 10 * time.Minute
+)
 
 // current drops what is no longer true. Events stay for about an hour, long
-// after the pod they complain about has recovered.
+// after what they complain about has recovered.
 func current(in Input) Input {
-	// A Job that succeeded does not care about its earlier attempts.
-	finished := map[string]bool{}
-	if slices.ContainsFunc(in.Conditions, func(c kube.Condition) bool { return c.Type == "Complete" && c.Status == "True" }) {
+	completed := slices.ContainsFunc(in.Conditions, func(c kube.Condition) bool { return c.Type == "Complete" && c.Status == "True" })
+	// A Job that succeeded does not care about its earlier attempts, nor a
+	// workload with all its pods about evicted ones that were left behind.
+	gone := map[string]bool{}
+	if completed || in.Ready {
 		var pods []kube.Pod
 		for _, p := range in.Pods {
 			if p.Status.Phase == "Failed" {
-				finished[p.Name] = true
+				gone[p.Name] = true
 			} else {
 				pods = append(pods, p)
 			}
@@ -45,21 +55,38 @@ func current(in Input) Input {
 	}
 	var events []kube.Event
 	for _, e := range in.Events {
-		if in.Ready && e.Reason == "FailedCreate" {
+		if (in.Ready || completed) && e.Reason == "FailedCreate" {
 			continue
 		}
+		// Whether what the event is about is still not working.
+		broken := in.Unready
 		if e.InvolvedObject.Kind == "Pod" {
-			if finished[e.InvolvedObject.Name] {
+			if gone[e.InvolvedObject.Name] {
 				continue
 			}
-			if p, ok := pods[e.InvolvedObject.Name]; ok && resolved(e, p) {
-				continue
+			if p, ok := pods[e.InvolvedObject.Name]; ok {
+				if resolved(e, p) {
+					continue
+				}
+				broken = !ready(p)
 			}
+		}
+		if !broken && !e.When().IsZero() && time.Since(e.When()) > staleAfter {
+			continue
 		}
 		events = append(events, e)
 	}
 	in.Events = events
 	return in
+}
+
+func ready(p kube.Pod) bool {
+	for _, s := range p.Status.ContainerStatuses {
+		if !s.Ready {
+			return false
+		}
+	}
+	return len(p.Status.ContainerStatuses) > 0
 }
 
 // resolved reports whether the pod has got past what the event complains about.
@@ -71,12 +98,13 @@ func resolved(e kube.Event, p kube.Pod) bool {
 	case "FailedMount", "FailedAttachVolume", "FailedCreatePodSandBox", "NetworkNotReady":
 		return started
 	case "Unhealthy":
-		ready, restarts := len(p.Status.ContainerStatuses) > 0, 0
-		for _, s := range p.Status.ContainerStatuses {
-			ready = ready && s.Ready
-			restarts += s.RestartCount
+		// A readiness probe can fail on and off without restarting anything,
+		// so being ready right now says little about a recent warning.
+		if !ready(p) {
+			return false
 		}
-		return ready && (restarts == 0 || time.Since(e.When()) > recentProbe)
+		starting := !p.CreationTimestamp.IsZero() && e.When().Sub(p.CreationTimestamp) < startup && e.Count < startupErrors
+		return starting || time.Since(e.When()) > recentProbe
 	}
 	return false
 }

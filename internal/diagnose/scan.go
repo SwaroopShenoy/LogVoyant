@@ -108,8 +108,11 @@ func Scan(in ScanInput) []Problem {
 		add(o, Input{Events: events[o], Node: &n}, false)
 	}
 	for _, c := range in.Claims {
+		o := object{"PersistentVolumeClaim", c.Namespace, c.Name}
+		if c.Status.Phase == "Bound" {
+			delete(events, o) // whatever it warned about has been solved
+		}
 		if c.Status.Phase == "Pending" || c.Status.Phase == "Lost" {
-			o := object{"PersistentVolumeClaim", c.Namespace, c.Name}
 			add(o, Input{Events: events[o], Claim: &c}, false)
 		}
 	}

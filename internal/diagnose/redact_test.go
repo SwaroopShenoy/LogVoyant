@@ -36,6 +36,14 @@ func TestRedactCommonShapes(t *testing.T) {
 		`https://s3.amazonaws.com/b?X-Amz-Signature=LEAK`,
 		`https://hooks.slack.com/services/T000/B000/LEAK`,
 		`passphrase=LEAK`,
+		`{"name":"DB_PASSWORD","value":"LEAK"}`,
+		`{\"name\":\"API_TOKEN\",\"value\":\"LEAK\"}`,
+		`user:LEAK@tcp(10.0.0.1:3306)/db`,
+		`{"set-cookie":["a=1; Path=/","sid=LEAK; Path=/"]}`,
+		`{"password":["a","LEAK"]}`,
+		`{"password":{"value":"LEAK"}}`,
+		`postgres://u:p@LEAK@h/db`,
+		`POSTGRES://u:LEAK@h/db`,
 	} {
 		if out := Redact(in); strings.Contains(out, "LEAK") {
 			t.Errorf("%s -> %s", in, out)

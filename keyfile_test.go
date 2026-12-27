@@ -18,7 +18,7 @@ func TestReadKeyFile(t *testing.T) {
 	if key, err := readKeyFile(path); err != nil || key != "secret-value" {
 		t.Errorf("%q %v", key, err)
 	}
-	for _, bad := range []string{"", "  \n", "GROQ_API_KEY = secret-value", "secret-value\nsecond"} {
+	for _, bad := range []string{"", "  \n", "GROQ_API_KEY = secret-value", "secret-value\nsecond", "GROQ_API_KEY=secret-value", `"secret-value"`} {
 		write(bad)
 		if _, err := readKeyFile(path); err == nil || strings.Contains(err.Error(), "secret-value") {
 			t.Errorf("%q: %v", bad, err)

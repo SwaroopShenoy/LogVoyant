@@ -3,6 +3,7 @@ package diagnose
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +94,43 @@ func TestRecoveredThingsAreNotProblems(t *testing.T) {
 	})
 	if len(got) != 0 {
 		t.Errorf("%+v", got)
+	}
+}
+
+// Which warnings still count: what must be listed and what must not.
+func TestWhichWarningsCount(t *testing.T) {
+	ago := func(d time.Duration) string { return time.Now().Add(-d).Format(time.RFC3339) }
+	pod := func(age time.Duration, ready bool) kube.Pod {
+		return decode[kube.Pod](t, fmt.Sprintf(`{"metadata":{"name":"p","creationTimestamp":%q},"spec":{"nodeName":"n"},
+			"status":{"phase":"Running","containerStatuses":[{"name":"a","ready":%v,"state":{"running":{}}}]}}`, ago(age), ready))
+	}
+	event := func(kind, reason string, last time.Duration, count int) kube.Event {
+		return decode[kube.Event](t, fmt.Sprintf(`{"type":"Warning","reason":%q,"count":%d,"lastTimestamp":%q,
+			"involvedObject":{"kind":%q,"name":"p"}}`, reason, count, ago(last), kind))
+	}
+	evicted := decode[kube.Pod](t, `{"metadata":{"name":"old"},"status":{"phase":"Failed","reason":"Evicted"}}`)
+
+	for name, c := range map[string]struct {
+		in     Input
+		listed bool
+	}{
+		"flapping probe on a ready pod": {Input{Pods: []kube.Pod{pod(time.Hour, true)}, Events: []kube.Event{event("Pod", "Unhealthy", 5*time.Second, 400)}}, true},
+		"young pod that keeps failing":  {Input{Pods: []kube.Pod{pod(2*time.Minute, true)}, Events: []kube.Event{event("Pod", "Unhealthy", time.Second, 40)}}, true},
+		"probe failures at startup":     {Input{Pods: []kube.Pod{pod(2*time.Minute, true)}, Events: []kube.Event{event("Pod", "Unhealthy", time.Minute, 3)}}, false},
+		"old probe warning":             {Input{Pods: []kube.Pod{pod(time.Hour, true)}, Events: []kube.Event{event("Pod", "Unhealthy", 20*time.Minute, 400)}}, false},
+		"old warning, pod not ready":    {Input{Pods: []kube.Pod{pod(time.Hour, false)}, Events: []kube.Event{event("Pod", "Unhealthy", 20*time.Minute, 4)}}, true},
+		"evicted pod left behind":       {Input{Ready: true, Pods: []kube.Pod{evicted}}, false},
+		"evicted pod, not replaced":     {Input{Unready: true, Pods: []kube.Pod{evicted}}, true},
+		"old autoscaler warning":        {Input{Events: []kube.Event{event("HorizontalPodAutoscaler", "FailedGetScale", 20*time.Minute, 9)}}, false},
+		"current autoscaler warning":    {Input{Events: []kube.Event{event("HorizontalPodAutoscaler", "FailedGetScale", time.Minute, 9)}}, true},
+		"completed job, earlier refusal": {Input{Conditions: []kube.Condition{{Type: "Complete", Status: "True"}},
+			Events: []kube.Event{event("Job", "FailedCreate", time.Minute, 1)}}, false},
+	} {
+		if got := Run(c.in); (len(got) > 0) != c.listed {
+			t.Errorf("%s: listed=%v, got %+v", name, c.listed, got)
+		}
+		if got := Prompt("t", c.in); strings.Contains(got, "- Warning ") != (c.listed && len(c.in.Events) > 0) {
+			t.Errorf("%s: warnings in prompt:\n%s", name, got)
+		}
 	}
 }
