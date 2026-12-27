@@ -52,7 +52,7 @@ It uses `$KUBECONFIG` or `~/.kube/config`. In the UI you can browse to another k
 | Ollama (local) | `--ai ollama --ai-model <name>` | none |
 | Any OpenAI-compatible API | `--ai openai --ai-url <url> --ai-model <name>` and `LOGVOYANT_AI_KEY` | none |
 
-AI is off until you choose a provider with `--ai` or in **AI settings**; a key in your environment does not turn it on by itself.
+Give the key in **AI settings** or an environment variable rather than on the command line ([why](docs/CLI.md#giving-an-api-key)). AI is off until you choose a provider with `--ai` or in **AI settings**; a key in your environment does not turn it on by itself.
 
 **Ask AI** first shows you the text it would send: pod status, events and recent log lines. Nothing is sent until you confirm. Common secret formats and email addresses are masked, but masking is best-effort: read the preview, and do not use a remote provider for logs that must not leave your machine.
 

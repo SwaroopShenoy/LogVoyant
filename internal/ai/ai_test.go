@@ -43,6 +43,9 @@ func TestEnvKeyStaysWithItsProvider(t *testing.T) {
 	if err != nil || s.Key != "env-key" || s.Model == "" {
 		t.Fatalf("%+v %v", s, err)
 	}
+	if s, _ := FromEnv(Settings{Provider: "anthropic", Key: "given"}); s.Key != "given" {
+		t.Error("a given key must win over the environment")
+	}
 	s, _ = FromEnv(Settings{Provider: "anthropic", BaseURL: "https://elsewhere.example"})
 	if s.Key != "" {
 		t.Error("environment key sent to a custom URL")

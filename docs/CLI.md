@@ -19,6 +19,7 @@ logvoyant --help
 | `--ai` | `anthropic`, `openai`, `groq`, `ollama` | off | AI provider for **Ask AI**. |
 | `--ai-model` | model ID | provider's default | Required for `openai` and `ollama`, which have no default. |
 | `--ai-url` | URL | provider's URL | Base URL of a compatible API, for example `https://llm.internal/v1`. |
+| `--ai-key` | key | from the environment | API key. **Not recommended:** see [Giving an API key](#giving-an-api-key). |
 | `--open` | | off | Open the UI in your browser. |
 | `--help`, `-h` | | | Print usage. |
 
@@ -40,9 +41,33 @@ logvoyant --help
 - **Namespace:** `--namespace`, then your last choice, then the context's namespace, then all namespaces.
 - **AI provider:** `--ai`, or your choice in **AI settings**. A key in the environment does not turn AI on by itself.
 
-`--ai-model` and `--ai-url` need `--ai`. An invalid AI setup stops LogVoyant with an error.
+`--ai-key`, `--ai-model` and `--ai-url` need `--ai`. An invalid AI setup stops LogVoyant with an error.
 
 Relative kubeconfig paths are turned into absolute ones before they are remembered.
+
+## Giving an API key
+
+LogVoyant keeps a key in memory and never writes it to disk. In order of preference:
+
+1. **Type it into AI settings** in the UI. It stays out of your shell history and environment, and is gone when LogVoyant stops.
+2. **Set the provider's environment variable.** Typing it at a prompt keeps it out of your shell history:
+
+   ```sh
+   # Linux and macOS
+   printf 'Key: '; read -rs GROQ_API_KEY; echo; export GROQ_API_KEY
+   logvoyant --ai groq
+   ```
+
+   ```powershell
+   # Windows
+   $env:GROQ_API_KEY = Read-Host "Key"
+   logvoyant --ai groq
+   ```
+
+   Programs you start from that shell can read it, including kubeconfig credential plugins that LogVoyant runs.
+3. **`--ai-key`, only if you must.** Other users of the machine may see it in the process list, and your shell saves it in its history. LogVoyant warns when you use it.
+
+`--ai-key` wins over `LOGVOYANT_AI_KEY`, which wins over the provider's variable. A key alone does not turn AI on: you still need `--ai`.
 
 ## Access link
 
