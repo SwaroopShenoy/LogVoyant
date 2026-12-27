@@ -35,7 +35,7 @@ Look for issues labeled `good first issue` - these are beginner-friendly tasks.
 8. Open a Pull Request
 
 #### Code Style
-- Follow standard Go conventions (`gofmt`, `golint`)
+- Follow standard Go conventions (`gofmt`, `go vet`)
 - Keep functions small and focused
 - Add comments for non-obvious logic
 - Update documentation if needed
@@ -47,50 +47,26 @@ Look for issues labeled `good first issue` - these are beginner-friendly tasks.
 
 ### Areas We Need Help
 
-**High Priority:**
-- [ ] Additional log source integrations (syslog, journald, etc.)
-- [ ] More pattern matching rules for common errors
-- [ ] Performance optimizations
-- [ ] Documentation improvements
+- More diagnosis rules (`internal/diagnose/rules.go`)
+- More AI providers (`internal/ai`)
+- A built-in MCP server
 
-**Medium Priority:**
-- [ ] Additional LLM provider integrations (Claude, GPT-4)
-- [ ] Export formats (PDF, HTML reports)
-- [ ] Custom pattern library support
-- [ ] UI/UX improvements
-
-**Nice to Have:**
-- [ ] TUI mode (terminal interface)
-- [ ] Plugins system
-- [ ] Metrics/dashboards
-- [ ] Mobile-responsive UI
+LogVoyant stays small and read-only against the cluster. Please open an issue before adding a dependency.
 
 ## Development Setup
 
 ```bash
-# Clone your fork
-git clone https://github.com/YOUR_USERNAME/logvoyant
-cd logvoyant
-
-# Install dependencies
-go mod download
-
-# Run locally
-go run cmd/logvoyant/main.go
-
-# Run tests
+git clone https://github.com/YOUR_USERNAME/LogVoyant
+cd LogVoyant
+go run .
 go test ./...
-
-# Build
-go build -o logvoyant cmd/logvoyant/main.go
 ```
 
 ## Testing
 
 - Write tests for new features
 - Ensure existing tests pass
-- Add integration tests for new log sources
-- Test on multiple platforms if possible (macOS, Linux)
+- CI runs on Linux, macOS and Windows, plus a throwaway kind cluster
 
 ## Documentation
 

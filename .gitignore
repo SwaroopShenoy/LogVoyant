@@ -1,9 +1,11 @@
-# Add this to .gitignore in root
-*.db
-.DS_Store
-*.log
-dist/
+/logvoyant
 *.exe
+/dist/
+*.log
+.DS_Store
 .vscode/
 .idea/
-temp.md
+
+# local test credentials, never commit
+/no-git/
+*.exe~

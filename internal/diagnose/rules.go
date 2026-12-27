@@ -1,0 +1,230 @@
+// Package diagnose finds likely problems from pod state, events and log lines.
+package diagnose
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/SwaroopShenoy/LogVoyant/internal/kube"
+)
+
+// Finding is one likely problem.
+type Finding struct {
+	Severity string   `json:"severity"` // P0 (worst) to P3
+	Title    string   `json:"title"`
+	Detail   string   `json:"detail"`
+	Fixes    []string `json:"fixes,omitempty"`
+	Evidence []string `json:"evidence,omitempty"`
+}
+
+// Input is everything known about the selected target.
+type Input struct {
+	Pods   []kube.Pod
+	Events []kube.Event
+	Lines  []kube.Line
+}
+
+type rule struct {
+	re       *regexp.Regexp
+	severity string
+	title    string
+	detail   string
+	fixes    []string
+}
+
+func r(expr, severity, title, detail string, fixes ...string) rule {
+	return rule{regexp.MustCompile(`(?i)` + expr), severity, title, detail, fixes}
+}
+
+var logRules = []rule{
+	r(`\bout of memory\b|OutOfMemoryError|cannot allocate memory|heap limit`, "P0", "Out of memory", "The application ran out of memory.",
+		"Raise the memory limit, or the runtime's heap setting", "Profile for leaks or unbounded caches"),
+	r(`no space left|disk (is )?full|ENOSPC|disk quota exceeded`, "P0", "Disk full", "A volume or the node disk has no free space.",
+		"Check volume and node disk usage", "Grow the volume or prune old data"),
+	r(`\bpanic:|segfault|segmentation fault|SIGSEGV|unhandled exception|uncaught exception|nil pointer|NullPointerException|Traceback \(most recent call last\)`, "P0", "Application crash", "The application crashed on an unhandled error.",
+		"Find the first stack frame in your own code", "Check recent deployments for regressions"),
+	r(`x509|certificate (has expired|is not valid|signed by unknown)|CERTIFICATE_VERIFY_FAILED|TLS handshake (error|fail|timeout)`, "P1", "TLS failure", "Certificate validation or the TLS handshake failed.",
+		"Check expiry, chain of trust and hostname"),
+	r(`no such host|ENOTFOUND|EAI_AGAIN|could not resolve|name resolution|NXDOMAIN`, "P1", "DNS failure", "A hostname could not be resolved.",
+		"Check the service name and namespace", "Check that cluster DNS is healthy"),
+	r(`address already in use|EADDRINUSE`, "P1", "Port conflict", "The port is already in use inside the pod.",
+		"Check for two containers or processes using the same port"),
+	r(`connection refused|ECONNREFUSED`, "P1", "Connection refused", "Nothing is accepting connections at the target address.",
+		"Check the target's pods are ready and its Service has endpoints", "Check the port number"),
+	r(`timed? ?out\b|ETIMEDOUT|deadline exceeded`, "P2", "Timeouts", "A dependency did not respond in time.",
+		"Check the dependency's latency and load", "Check NetworkPolicies"),
+	r(`connection reset|ECONNRESET|broken pipe|unexpected EOF`, "P2", "Connections reset", "A peer closed the connection unexpectedly.",
+		"Check the peer for restarts", "Align idle timeouts across proxies and clients"),
+	r(`deadlock|duplicate key|too many connections|SQLSTATE|relation .+ does not exist`, "P1", "Database error", "A database operation failed.",
+		"Check connection limits, migrations and the failing query"),
+	r(`unauthori[sz]ed|authentication failed|invalid (token|credentials|api key)|token (has )?expired|\b401\b`, "P2", "Authentication failure", "Credentials were rejected.",
+		"Check the Secret holding the credentials is current"),
+	r(`permission denied|EACCES|forbidden|\b403\b`, "P2", "Permission denied", "The process lacks permission for an operation.",
+		"Check the securityContext, volume ownership and RBAC"),
+	r(`rate.?limit|too many requests|\b429\b|throttl`, "P2", "Rate limited", "Requests are being throttled.",
+		"Back off exponentially", "Raise the quota"),
+	r(`no such file or directory|ENOENT`, "P2", "Missing file", "An expected file is missing.",
+		"Check volume mounts and the image contents"),
+	r(`(missing|undefined|unset|required) (environment variable|env var|config)|environment variable .+ (not set|missing|required)`, "P1", "Missing configuration", "Required configuration is not set.",
+		"Set it in the Deployment, ConfigMap or Secret"),
+}
+
+var rank = map[string]int{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+
+type collector struct {
+	order []string
+	byKey map[string]*Finding
+}
+
+// add merges findings with the same title, collecting distinct evidence.
+func (c *collector) add(f Finding, evidence string) {
+	got, ok := c.byKey[f.Title]
+	if !ok {
+		got = &f
+		c.byKey[f.Title] = got
+		c.order = append(c.order, f.Title)
+	}
+	if rank[f.Severity] < rank[got.Severity] {
+		got.Severity = f.Severity
+	}
+	if evidence != "" && len(got.Evidence) < 5 && !slices.Contains(got.Evidence, evidence) {
+		got.Evidence = append(got.Evidence, evidence)
+	}
+}
+
+// Run returns findings, most severe first.
+func Run(in Input) []Finding {
+	c := &collector{byKey: map[string]*Finding{}}
+	for _, p := range in.Pods {
+		podFindings(c, p)
+	}
+	for _, e := range in.Events {
+		eventFinding(c, e)
+	}
+	logFindings(c, in.Lines)
+
+	out := []Finding{}
+	for _, k := range c.order {
+		out = append(out, *c.byKey[k])
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].Severity] < rank[out[j].Severity] })
+	return out
+}
+
+func podFindings(c *collector, p kube.Pod) {
+	for _, name := range p.Containers() {
+		s := p.ContainerStatus(name)
+		where := p.Name + "/" + name
+		if t := s.LastState.Terminated; t != nil && t.Reason == "OOMKilled" {
+			c.add(Finding{Severity: "P0", Title: "Container OOMKilled", Detail: "The kernel killed the container for exceeding its memory limit.",
+				Fixes: []string{"Raise resources.limits.memory", "Look for a memory leak"}},
+				fmt.Sprintf("%s: %d restarts", where, s.RestartCount))
+		}
+		if t := s.State.Terminated; t != nil && t.ExitCode != 0 {
+			c.add(Finding{Severity: "P1", Title: "Container exited with an error", Detail: "A container stopped with a non-zero exit code.",
+				Fixes: []string{"Read the end of its log"}},
+				fmt.Sprintf("%s: exit %d %s %s", where, t.ExitCode, t.Reason, t.Message))
+		}
+		w := s.State.Waiting
+		if w == nil {
+			continue
+		}
+		evidence := strings.TrimSpace(where + ": " + w.Message)
+		switch w.Reason {
+		case "CrashLoopBackOff":
+			if t := s.LastState.Terminated; t != nil {
+				evidence = fmt.Sprintf("%s: last exit %d %s, %d restarts", where, t.ExitCode, t.Reason, s.RestartCount)
+			}
+			c.add(Finding{Severity: "P0", Title: "Crash loop", Detail: "The container keeps exiting shortly after starting.",
+				Fixes: []string{"Read the previous log (tick \"previous\")", "Check config, secrets and liveness probes"}}, evidence)
+		case "ImagePullBackOff", "ErrImagePull", "InvalidImageName":
+			c.add(Finding{Severity: "P1", Title: "Image cannot be pulled", Detail: "Kubernetes cannot fetch the container image.",
+				Fixes: []string{"Check the image name and tag", "Check imagePullSecrets and registry access"}}, evidence)
+		case "CreateContainerConfigError", "CreateContainerError", "RunContainerError":
+			c.add(Finding{Severity: "P1", Title: "Container cannot be created", Detail: "The container configuration is invalid.",
+				Fixes: []string{"Check that referenced ConfigMaps, Secrets and keys exist"}}, evidence)
+		}
+	}
+}
+
+func eventFinding(c *collector, e kube.Event) {
+	if e.Type != "Warning" {
+		return
+	}
+	evidence := fmt.Sprintf("%s: %s", e.InvolvedObject.Name, e.Message)
+	switch e.Reason {
+	case "FailedScheduling":
+		c.add(Finding{Severity: "P1", Title: "Pod cannot be scheduled", Detail: "No node satisfies the pod's requirements.",
+			Fixes: []string{"Compare resource requests with node capacity", "Check taints, affinity and volume claims"}}, evidence)
+	case "Unhealthy":
+		c.add(Finding{Severity: "P2", Title: "Health probe failing", Detail: "A liveness, readiness or startup probe is failing.",
+			Fixes: []string{"Check the probe path, port and timing"}}, evidence)
+	case "BackOff": // already covered by container state
+	default:
+		c.add(Finding{Severity: "P2", Title: "Warning event: " + e.Reason, Detail: "Kubernetes reported a warning."}, evidence)
+	}
+}
+
+func logFindings(c *collector, lines []kube.Line) {
+	var errorLines []kube.Line
+	for _, l := range lines {
+		if l.Level != "ERROR" && l.Level != "FATAL" && l.Level != "WARN" {
+			continue
+		}
+		if l.Level != "WARN" {
+			errorLines = append(errorLines, l)
+		}
+		for _, rule := range logRules {
+			if !rule.re.MatchString(l.Text) {
+				continue
+			}
+			severity := rule.severity
+			// Something that only appears in warnings is not critical.
+			if l.Level == "WARN" && rank[severity] < rank["P2"] {
+				severity = "P2"
+			}
+			c.add(Finding{Severity: severity, Title: rule.title, Detail: rule.detail, Fixes: rule.fixes}, l.Pod+": "+clip(l.Text))
+			break
+		}
+	}
+	if top := Repeated(errorLines, 5); len(top) > 0 {
+		for _, t := range top {
+			c.add(Finding{Severity: "P2", Title: "Most frequent errors",
+				Detail: fmt.Sprintf("%d error lines in the sample.", len(errorLines))}, t)
+		}
+	}
+}
+
+var (
+	variableRe = regexp.MustCompile(`(?i)\b0x[0-9a-f]+\b|\b[0-9a-f]{8,}\b|\d+`)
+	spaceRe    = regexp.MustCompile(`\s+`)
+)
+
+// Repeated groups lines that differ only in numbers and ids, most common first.
+func Repeated(lines []kube.Line, n int) []string {
+	count := map[string]int{}
+	var order []string
+	for _, l := range lines {
+		s := clip(spaceRe.ReplaceAllString(variableRe.ReplaceAllString(l.Text, "N"), " "))
+		if count[s] == 0 {
+			order = append(order, s)
+		}
+		count[s]++
+	}
+	slices.SortStableFunc(order, func(a, b string) int { return count[b] - count[a] })
+	out := []string{}
+	for _, s := range order[:min(n, len(order))] {
+		out = append(out, fmt.Sprintf("%d× %s", count[s], s))
+	}
+	return out
+}
+
+func clip(s string) string {
+	if r := []rune(s); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return s
+}
